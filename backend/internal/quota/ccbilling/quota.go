@@ -186,7 +186,7 @@ func accountQuota(snap *snapshot, latest map[string]Observation, authIndex strin
 	quota.Week = window(status.Used7d, status.Reset7d, status.WeeklyTotal, status.RemainingWeek, forecast.Week, forecast.Window7d)
 	weights := estimateWeights(snap)
 	quota.Estimate = EstimateSummary{Ratio: status.Ratio, CleanBlocks: status.CleanBlocks, TotalBlocks: status.TotalBlocks,
-		ColdStartBlocks: params.ColdStartBlocks, Segments: status.Estimate.Segments, ExcludedSegments: status.ExcludedSegments,
+		ColdStartBlocks: params.ColdStartBlocks, Segments: status.Segments, ExcludedSegments: status.ExcludedSegments,
 		VoidedSegments: cached.excluded.Voided(), Basis: weights.Basis, EstimatedAt: timePointer(snap.at)}
 	if status.Ratio > 0 {
 		quota.Estimate.USDPerPoint = 1 / status.Ratio

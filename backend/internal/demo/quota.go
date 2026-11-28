@@ -80,6 +80,17 @@ func (s *seeder) quotaHistory(ctx context.Context) error {
 				SELECT r.id, $1, v.limit_key, v.seconds, $3, v.used, v.reset FROM r,
 				(VALUES `+strings.Join(values, ", ")+`) AS v (limit_key, seconds, used, reset)`, args...)
 		}
+		// One report with what the fake reports now, so the open windows
+		// always match the profile: whether the live requests reached this
+		// account is up to the router, and the history may have no request
+		// in the open 5-hour window.
+		nowNs := now.UnixNano()
+		batch.Queue(`WITH r AS (INSERT INTO `+bridge+`.quota_reports (account_id, request_id, at_ns, status)
+			VALUES ($1, $2, $3, 'allowed') RETURNING id)
+			INSERT INTO `+bridge+`.quota_report_windows (report_id, account_id, limit_key, seconds, at_ns, used_percent, reset_ns)
+			SELECT r.id, $1, 'unified', v.seconds, $3, v.used, v.reset FROM r,
+			(VALUES (18000::bigint, $4::float8, $5::bigint), (604800::bigint, $6::float8, $7::bigint)) AS v (seconds, used, reset)`,
+			acc, uuid.New(), nowNs, prof.FiveUsed, windows[0].current.UnixNano(), prof.WeekUsed, windows[1].current.UnixNano())
 		if batch.Len() > 0 {
 			if err := s.app.Pool.SendBatch(ctx, batch).Close(); err != nil {
 				return fmt.Errorf("write demo quota reports: %w", err)

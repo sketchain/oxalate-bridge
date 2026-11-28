@@ -55,8 +55,8 @@ func claudeRegressionDigest(t *testing.T) string {
 				k = fmt.Sprintf("%.10g", *account.K)
 			}
 			fmt.Fprintf(&b, "account %s tier=%s ratio=%.10g t5=%.10g blocks=%d/%d segs=%d/%d/%d k=%s/%s cold=%v from=%s T5=%.10g T7=%.10g u=%.4g/%.4g R=%.10g/%.10g\n",
-				account.AuthIndex, account.Tier, account.Ratio, account.Estimate.FiveHourUSD, account.CleanBlocks, account.TotalBlocks,
-				account.Estimate.Segments, account.ExcludedSegments, account.Excluded.Voided(), k, account.KSource, account.ColdStart, account.TotalsFrom,
+				account.AuthIndex, account.Tier, account.Ratio, account.FiveHourUSD, account.CleanBlocks, account.TotalBlocks,
+				account.Segments, account.ExcludedSegments, account.Excluded.Voided(), k, account.KSource, account.ColdStart, account.TotalsFrom,
 				account.FiveHourTotal, account.WeeklyTotal, account.Used5h, account.Used7d, account.RemainingFiveHour, account.RemainingWeek)
 		}
 	}

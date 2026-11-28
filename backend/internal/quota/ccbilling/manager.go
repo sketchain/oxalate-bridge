@@ -228,7 +228,7 @@ func (m *Manager) trackLocked(authIndex string) bool {
 func (m *Manager) Rebuild(budget time.Duration) error {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
-	if err := m.withDB(m.DBTimeout, func(ctx context.Context, db *sql.DB) error { return resetStreams(ctx, db) }); err != nil {
+	if err := m.withDB(m.DBTimeout, resetStreams); err != nil {
 		return err
 	}
 	m.accounts = map[string]*accountCache{}

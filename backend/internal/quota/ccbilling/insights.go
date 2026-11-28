@@ -90,7 +90,7 @@ func readAccountSpend(ctx context.Context, db *sql.DB, authIndex string, from, t
 	if err != nil {
 		return nil, fmt.Errorf("Read account usage: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var result []SpendRow
 	for rows.Next() {
 		var row SpendRow
@@ -120,7 +120,7 @@ func readWindowPoints(ctx context.Context, db *sql.DB, authIndex string, length 
 	if err != nil {
 		return nil, fmt.Errorf("Read quota reports: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var points []WindowPoint
 	for rows.Next() {
 		var at, reset int64

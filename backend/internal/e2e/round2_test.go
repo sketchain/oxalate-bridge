@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -348,16 +347,6 @@ func TestLocalQuotaEndpoints(t *testing.T) {
 	if code := e.admin.do("DELETE", "/admin/quota/calibrations/999", nil, &body); code != 404 {
 		t.Fatalf("delete missing calibration %d %v", code, body)
 	}
-}
-
-func jsonEqual(t *testing.T, a, b string) bool {
-	t.Helper()
-	var x, y any
-	testutil.Must(t, json.Unmarshal([]byte(a), &x))
-	testutil.Must(t, json.Unmarshal([]byte(b), &y))
-	ax, _ := json.Marshal(x)
-	by, _ := json.Marshal(y)
-	return bytes.Equal(ax, by)
 }
 
 func TestAvailabilityEndpoint(t *testing.T) {

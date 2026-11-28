@@ -230,7 +230,7 @@ func loadCalibrations(ctx context.Context, db *sql.DB) ([]Calibration, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Read calibrations: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	calibrations := []Calibration{}
 	for rows.Next() {
 		var calibration Calibration

@@ -228,7 +228,7 @@ func (s *Server) AdminGetAccountQuotaSeries(ctx context.Context, req AdminGetAcc
 			return nil, err
 		}
 		for _, r := range rows {
-			points = append(points, sqlc.ListQuotaWindowPointsRow{AtNs: r.AtNs, UsedPercent: r.UsedPercent, ResetNs: r.ResetNs})
+			points = append(points, sqlc.ListQuotaWindowPointsRow(r))
 		}
 		out.Downsampled = true
 		out.BucketSeconds = nullable.NewNullableWithValue(max(width/int64(time.Second), 1))

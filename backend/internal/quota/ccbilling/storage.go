@@ -300,9 +300,3 @@ func costKnown(priced bool, accounting string) bool {
 
 // NormalizeModel is the form model names are compared in.
 func NormalizeModel(model string) string { return strings.ToLower(strings.TrimSpace(model)) }
-
-func segmentStats(ctx context.Context, db *sql.DB) (int, error) {
-	var count int
-	err := db.QueryRowContext(ctx, `SELECT count(*) FROM quota_segments`).Scan(&count)
-	return count, err
-}

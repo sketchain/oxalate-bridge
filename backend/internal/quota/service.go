@@ -55,9 +55,9 @@ func (h *host) WithDB(timeout time.Duration, fn func(ctx context.Context, db *sq
 	if err != nil {
 		return fmt.Errorf("PostgreSQL is unavailable: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
-		return fmt.Errorf("Wait for the estimator lock: %w", err)
+		return fmt.Errorf("wait for the estimator lock: %w", err)
 	}
 	defer func() {
 		uctx, ucancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -66,7 +66,7 @@ func (h *host) WithDB(timeout time.Duration, fn func(ctx context.Context, db *sq
 	}()
 	var current int64
 	if err := conn.QueryRowContext(ctx, `SELECT COALESCE((SELECT generation FROM quota_estimator_state WHERE id), 0)`).Scan(&current); err != nil {
-		return fmt.Errorf("Read estimator state: %w", err)
+		return fmt.Errorf("read estimator state: %w", err)
 	}
 	h.mu.Lock()
 	if current != h.seen {
@@ -83,7 +83,7 @@ func (h *host) WithDB(timeout time.Duration, fn func(ctx context.Context, db *sq
 	if _, err := conn.ExecContext(ctx, `INSERT INTO quota_estimator_state (id, generation, holder, updated_at) VALUES (true, $1, $2, now())
 		ON CONFLICT (id) DO UPDATE SET generation = excluded.generation, holder = excluded.holder, updated_at = excluded.updated_at`,
 		next, h.holder); err != nil {
-		return fmt.Errorf("Write estimator state: %w", err)
+		return fmt.Errorf("write estimator state: %w", err)
 	}
 	h.mu.Lock()
 	h.seen = next

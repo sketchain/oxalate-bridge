@@ -194,7 +194,7 @@ func TestClaudeSegmentsVoidUnknownCost(t *testing.T) {
 		return account, manager.Quotas()[0], stored
 	}
 	reference, _, referenceStored := estimate(nil)
-	if reference.Estimate.Segments == 0 || reference.Excluded.Voided() != 0 {
+	if reference.Segments == 0 || reference.Excluded.Voided() != 0 {
 		t.Fatalf("reference = %+v, excluded %+v", reference.Estimate, reference.Excluded)
 	}
 
@@ -216,13 +216,13 @@ func TestClaudeSegmentsVoidUnknownCost(t *testing.T) {
 	// segment of its own.
 	const voided = 6 * 6
 	excluded := account.Excluded
-	if excluded.VoidedSegments[ExcludedUnpriced] != voided || account.Estimate.Segments != reference.Estimate.Segments-voided ||
+	if excluded.VoidedSegments[ExcludedUnpriced] != voided || account.Segments != reference.Segments-voided ||
 		len(stored) != len(referenceStored)-voided || excluded.Requests[ExcludedUnpriced] != voided ||
 		excluded.UnpricedModels["claude-new"] != voided/2 || len(excluded.UnpricedModels) != 1 {
-		t.Fatalf("segments %d/%d stored (reference %d/%d), excluded = %+v", account.Estimate.Segments, len(stored),
-			reference.Estimate.Segments, len(referenceStored), excluded)
+		t.Fatalf("segments %d/%d stored (reference %d/%d), excluded = %+v", account.Segments, len(stored),
+			reference.Segments, len(referenceStored), excluded)
 	}
-	if quota.Estimate.VoidedSegments != voided || quota.Estimate.Segments != account.Estimate.Segments {
+	if quota.Estimate.VoidedSegments != voided || quota.Estimate.Segments != account.Segments {
 		t.Fatalf("quota estimate = %+v", quota.Estimate)
 	}
 	// The kept segments are the reference's, unchanged, in the same blocks.
@@ -231,7 +231,7 @@ func TestClaudeSegmentsVoidUnknownCost(t *testing.T) {
 			t.Fatalf("segment %s is not one of the reference's", segment)
 		}
 	}
-	if account.Estimate.TotalBlocks != reference.Estimate.TotalBlocks || account.Estimate.Ratio <= 0 {
+	if account.TotalBlocks != reference.TotalBlocks || account.Ratio <= 0 {
 		t.Fatalf("estimate = %+v, reference %+v", account.Estimate, reference.Estimate)
 	}
 }
