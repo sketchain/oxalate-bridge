@@ -16,8 +16,8 @@ const insertRequestLog = `-- name: InsertRequestLog :one
 INSERT INTO request_logs (request_id, created_at, user_id, key_id, account_id, tier, subscription_id, endpoint, model_raw, model, stream,
                           status_code, error_type, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
                           upstream_cost_micro, billed_micro, tier_multiplier, model_multiplier, unpriced, usage_missing, latency_ms,
-                          first_byte_ms, retries, session_hash, client_ip, user_agent)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+                          first_byte_ms, retries, session_hash, client_ip, user_agent, accounting)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
 ON CONFLICT (created_at, request_id) DO NOTHING
 RETURNING request_id
 `
@@ -53,6 +53,7 @@ type InsertRequestLogParams struct {
 	SessionHash       string
 	ClientIp          string
 	UserAgent         string
+	Accounting        string
 }
 
 func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogParams) (uuid.UUID, error) {
@@ -87,6 +88,7 @@ func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogPara
 		arg.SessionHash,
 		arg.ClientIp,
 		arg.UserAgent,
+		arg.Accounting,
 	)
 	var request_id uuid.UUID
 	err := row.Scan(&request_id)
@@ -94,7 +96,7 @@ func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogPara
 }
 
 const listRequestLogs = `-- name: ListRequestLogs :many
-SELECT request_id, created_at, user_id, key_id, account_id, tier, subscription_id, endpoint, model_raw, model, stream, status_code, error_type, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, upstream_cost_micro, billed_micro, tier_multiplier, model_multiplier, unpriced, usage_missing, latency_ms, first_byte_ms, retries, session_hash, client_ip, user_agent FROM request_logs
+SELECT request_id, created_at, user_id, key_id, account_id, tier, subscription_id, endpoint, model_raw, model, stream, status_code, error_type, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, upstream_cost_micro, billed_micro, tier_multiplier, model_multiplier, unpriced, usage_missing, latency_ms, first_byte_ms, retries, session_hash, client_ip, user_agent, accounting FROM request_logs
 WHERE ($2::uuid IS NULL OR user_id = $2::uuid)
   AND ($3::uuid IS NULL OR key_id = $3::uuid)
   AND ($4::uuid IS NULL OR account_id = $4::uuid)
@@ -174,6 +176,7 @@ func (q *Queries) ListRequestLogs(ctx context.Context, arg ListRequestLogsParams
 			&i.SessionHash,
 			&i.ClientIp,
 			&i.UserAgent,
+			&i.Accounting,
 		); err != nil {
 			return nil, err
 		}

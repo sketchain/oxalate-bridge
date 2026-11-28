@@ -404,7 +404,7 @@ func (q *Queries) ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]Ap
 }
 
 const listRecentKeyLogs = `-- name: ListRecentKeyLogs :many
-SELECT request_id, created_at, user_id, key_id, account_id, tier, subscription_id, endpoint, model_raw, model, stream, status_code, error_type, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, upstream_cost_micro, billed_micro, tier_multiplier, model_multiplier, unpriced, usage_missing, latency_ms, first_byte_ms, retries, session_hash, client_ip, user_agent FROM request_logs WHERE key_id = $1 AND created_at >= $2
+SELECT request_id, created_at, user_id, key_id, account_id, tier, subscription_id, endpoint, model_raw, model, stream, status_code, error_type, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, upstream_cost_micro, billed_micro, tier_multiplier, model_multiplier, unpriced, usage_missing, latency_ms, first_byte_ms, retries, session_hash, client_ip, user_agent, accounting FROM request_logs WHERE key_id = $1 AND created_at >= $2
 ORDER BY created_at DESC, request_id DESC LIMIT $3
 `
 
@@ -454,6 +454,7 @@ func (q *Queries) ListRecentKeyLogs(ctx context.Context, arg ListRecentKeyLogsPa
 			&i.SessionHash,
 			&i.ClientIp,
 			&i.UserAgent,
+			&i.Accounting,
 		); err != nil {
 			return nil, err
 		}
