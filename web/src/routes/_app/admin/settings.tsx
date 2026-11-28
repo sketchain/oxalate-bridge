@@ -1,19 +1,19 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Plus, RefreshCw, Scale, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, RotateCcw, Scale, Square, Trash2 } from "lucide-react";
 import { api, unwrap, type Schemas } from "@/api/client";
-import { keys, modelsQuery, overviewQuery, pricesQuery, settingsQuery } from "@/api/queries";
+import { accountsQuery, keys, modelsQuery, overviewQuery, pricesQuery, quotaCalibrationsQuery, quotaWeightsQuery, settingsQuery } from "@/api/queries";
 import { PageHeader } from "@/components/PageHeader";
 import { AdminTokens } from "@/components/AdminTokens";
 import { Section } from "@/components/Section";
 import { ErrorBox } from "@/components/Feedback";
 import { Button } from "@/components/ui/button";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useApiMutation } from "@/lib/mutations";
@@ -290,7 +290,7 @@ function PricesAndReconcile({ settings }: { settings: Settings }) {
   return (
     <div className="grid gap-6 xl:grid-cols-2">
       <Section
-        n={6}
+        n={8}
         title={t("adminSettings.prices")}
         aside={
           <Button size="sm" onClick={() => refresh.mutate()} disabled={refresh.isPending}>
@@ -328,7 +328,7 @@ function PricesAndReconcile({ settings }: { settings: Settings }) {
         </form>
       </Section>
       <Section
-        n={7}
+        n={9}
         title={t("adminOverview.reconcile")}
         aside={
           <Button size="sm" onClick={() => reconcile.mutate()} disabled={reconcile.isPending}>
@@ -407,7 +407,9 @@ function AdminSettings() {
             settings={s}
             note={t("adminSettings.syncNote")}
             specs={[
-              { key: "quota_poll_seconds", kind: "duration", base: "s" },
+              { key: "quota_refresh_seconds", kind: "duration", base: "s" },
+              { key: "credential_poll_seconds", kind: "duration", base: "s" },
+              { key: "probe_interval_seconds", kind: "duration", base: "s" },
               { key: "stale_after_seconds", kind: "duration", base: "s" },
               { key: "models_poll_minutes", kind: "duration", base: "min" },
               { key: "price_refresh_hours", kind: "duration", base: "h" },
@@ -417,8 +419,12 @@ function AdminSettings() {
               { key: "cooldown_429_default_seconds", kind: "duration", base: "s" },
             ]}
           />
+          <div className="grid gap-6 xl:grid-cols-2">
+            <Exposure settings={s} />
+            <Estimator settings={s} />
+          </div>
           <NumberGroup
-            n={5}
+            n={7}
             title={t("adminSettings.publicRates")}
             settings={s}
             note={t("adminSettings.publicRatesNote")}
@@ -433,7 +439,7 @@ function AdminSettings() {
           <Notifications settings={s} />
           <div className="grid gap-6 xl:grid-cols-2">
             <NumberGroup
-              n={9}
+              n={11}
               title={t("adminSettings.safeguard")}
               settings={s}
               note={t("adminSettings.safeguardNote")}
@@ -445,7 +451,7 @@ function AdminSettings() {
             />
             <RelayErrors settings={s} />
           </div>
-          <AdminTokens n={11} />
+          <AdminTokens n={13} />
         </div>
       )}
     </>
@@ -470,7 +476,7 @@ function Notifications({ settings }: { settings: Settings }) {
   });
   const errs = form.formState.errors;
   return (
-    <Section n={8} title={t("adminSettings.notifications")}>
+    <Section n={10} title={t("adminSettings.notifications")}>
       <form
         noValidate
         className="flex flex-col gap-4"
@@ -515,7 +521,7 @@ function RelayErrors({ settings }: { settings: Settings }) {
   const { t } = useTranslation();
   const save = useSave();
   return (
-    <Section n={10} title={t("adminSettings.relayErrors")}>
+    <Section n={12} title={t("adminSettings.relayErrors")}>
       <div className="flex flex-col gap-4">
         <Field label={t("adminSettings.f.relay_error_locale")} htmlFor="set-relay-locale" hint={t("adminSettings.relayErrorsHint")}>
           <NativeSelect
@@ -529,6 +535,183 @@ function RelayErrors({ settings }: { settings: Settings }) {
           </NativeSelect>
         </Field>
         <p className="text-[12px] text-muted">{t("adminSettings.relayErrorsNote")}</p>
+      </div>
+    </Section>
+  );
+}
+
+/** Global exposed models and the probe model (accounts may override both). */
+function Exposure({ settings }: { settings: Settings }) {
+  const { t } = useTranslation();
+  const save = useSave();
+  const accounts = useQuery(accountsQuery);
+  const served = [...new Set((accounts.data?.items ?? []).flatMap((a) => a.runtime.models))].sort();
+  const schema = z.object({ exposed: z.string(), probe: z.string().trim().min(1, t("validation.required")) });
+  type V = z.infer<typeof schema>;
+  const form = useForm<V>({
+    resolver: zodResolver(schema),
+    values: { exposed: settings.exposed_models.join("\n"), probe: settings.probe_model },
+  });
+  const errs = form.formState.errors;
+  return (
+    <Section n={5} title={t("adminSettings.exposure")}>
+      <form
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={form.handleSubmit((v) => {
+          const exposed = [...new Set(v.exposed.split(/[\n,]/).map((x) => x.trim()).filter(Boolean))];
+          const patch: Schemas["SettingsPatch"] = {};
+          if (exposed.join("\n") !== settings.exposed_models.join("\n")) patch.exposed_models = exposed;
+          if (v.probe !== settings.probe_model) patch.probe_model = v.probe;
+          if (Object.keys(patch).length) save.mutate(patch);
+        })}
+      >
+        <Field label={t("adminSettings.f.exposed_models")} htmlFor="set-exposed" hint={t("adminSettings.servedNow", { v: served.join(", ") || "—" })}>
+          <Textarea id="set-exposed" rows={4} className="num" {...form.register("exposed")} />
+        </Field>
+        <Field label={t("adminSettings.f.probe_model")} htmlFor="set-probe" error={errs.probe?.message}>
+          <Input id="set-probe" className="num" aria-invalid={!!errs.probe} {...form.register("probe")} />
+        </Field>
+        <p className="text-[12px] text-muted">{t("adminSettings.exposureNote")}</p>
+        <div>
+          <Button type="submit" variant="primary" disabled={save.isPending || !form.formState.isDirty}>
+            {t("common.save")}
+          </Button>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+/** The quota estimator: its settings as JSON, rebuild, model weights and calibrations. */
+function Estimator({ settings }: { settings: Settings }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const save = useSave();
+  const accounts = useQuery(accountsQuery);
+  const weights = useQuery(quotaWeightsQuery);
+  const cals = useQuery(quotaCalibrationsQuery);
+  const initial = useMemo(() => JSON.stringify(settings.quota_estimator, null, 2), [settings.quota_estimator]);
+  const schema = z.object({
+    json: z.string().refine((v) => {
+      try {
+        const o = JSON.parse(v) as unknown;
+        return !!o && typeof o === "object" && !Array.isArray(o);
+      } catch {
+        return false;
+      }
+    }, t("adminSettings.invalidJson")),
+  });
+  type V = z.infer<typeof schema>;
+  const form = useForm<V>({ resolver: zodResolver(schema), values: { json: initial } });
+  const errs = form.formState.errors;
+  const rebuild = useApiMutation({
+    mutationFn: () => unwrap(api.POST("/admin/quota/rebuild")),
+    success: t("adminSettings.rebuilt"),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.accounts }),
+  });
+  const [item, setItem] = useState("");
+  const [account, setAccount] = useState("");
+  const start = useApiMutation({
+    mutationFn: () => unwrap(api.POST("/admin/quota/calibrations", { body: { item_id: item, account_id: account } })),
+    success: t("adminSettings.calStarted"),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.quotaCalibrations }),
+  });
+  const stop = useApiMutation({
+    mutationFn: (id: number) => unwrap(api.POST("/admin/quota/calibrations/{calibrationId}/stop", { params: { path: { calibrationId: id } } })),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.quotaCalibrations }),
+  });
+  const remove = useApiMutation({
+    mutationFn: (id: number) => unwrap(api.DELETE("/admin/quota/calibrations/{calibrationId}", { params: { path: { calibrationId: id } } })),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.quotaCalibrations }),
+  });
+  const items = ((settings.quota_estimator.weights as { items?: { id: string; name?: string }[] }).items ?? []).filter((x) => x.id);
+  type Cal = { id: number; item?: { id?: string; name?: string }; auth_index?: string; started_at?: string; ended_at?: string; final?: boolean };
+  const calRows = (cals.data?.items ?? []) as unknown as Cal[];
+  const accountName = (id?: string) => (accounts.data?.items ?? []).find((a) => a.id === id)?.name ?? id ?? "—";
+  return (
+    <Section
+      n={6}
+      title={t("adminSettings.estimator")}
+      aside={
+        <Button size="sm" onClick={() => rebuild.mutate()} disabled={rebuild.isPending} title={t("adminSettings.rebuildHint")}>
+          <RotateCcw aria-hidden />
+          {t("adminSettings.rebuild")}
+        </Button>
+      }
+    >
+      <form
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={form.handleSubmit((v) => save.mutate({ quota_estimator: JSON.parse(v.json) as Schemas["QuotaEstimatorSettings"] }))}
+      >
+        <Field label="quota_estimator" htmlFor="set-qe" hint={t("adminSettings.estimatorNote")} error={errs.json?.message}>
+          <Textarea id="set-qe" rows={12} className="num text-[12px]" aria-invalid={!!errs.json} {...form.register("json")} />
+        </Field>
+        <div>
+          <Button type="submit" variant="primary" disabled={save.isPending || !form.formState.isDirty}>
+            {t("common.save")}
+          </Button>
+        </div>
+      </form>
+      <details className="mt-4 border border-ink">
+        <summary className="cursor-pointer px-3 py-2 text-[13px] font-semibold">{t("adminSettings.weights")}</summary>
+        <pre className="num max-h-72 overflow-auto border-t border-ink p-3 text-[12px]">
+          {weights.data?.stored ? JSON.stringify(weights.data.weights, null, 2) : t("adminSettings.weightsNone")}
+        </pre>
+      </details>
+      <div className="mt-4 border border-ink">
+        <h3 className="label-mono border-b border-ink px-3 py-2">{t("adminSettings.calibrations")}</h3>
+        <div className="flex flex-wrap items-end gap-2 border-b border-rule p-3">
+          <Field label={t("adminSettings.calItem")} htmlFor="cal-item">
+            <NativeSelect id="cal-item" value={item} onChange={(e) => setItem(e.target.value)}>
+              <option value="">—</option>
+              {items.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name || x.id}
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Field label={t("adminSettings.calAccount")} htmlFor="cal-acc">
+            <NativeSelect id="cal-acc" value={account} onChange={(e) => setAccount(e.target.value)}>
+              <option value="">—</option>
+              {(accounts.data?.items ?? []).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Button size="sm" variant="primary" disabled={!item || !account || start.isPending} onClick={() => start.mutate()}>
+            {t("adminSettings.startCal")}
+          </Button>
+        </div>
+        {calRows.length === 0 ? (
+          <p className="px-3 py-3 text-[13px] text-muted">{t("adminSettings.noCalibrations")}</p>
+        ) : (
+          <ul className="divide-y divide-rule text-[12px]">
+            {calRows.map((c) => {
+              const running = !c.ended_at;
+              return (
+                <li key={c.id} className="num flex flex-wrap items-center gap-2 px-3 py-1.5">
+                  <span className="min-w-0 flex-1 truncate">
+                    {c.item?.name || c.item?.id || "—"} · {accountName(c.auth_index)} · {formatDateTime(c.started_at)}
+                    {running ? "" : ` → ${formatDateTime(c.ended_at)}`}
+                  </span>
+                  {running ? (
+                    <Button size="sm" onClick={() => stop.mutate(c.id)} aria-label={t("adminSettings.calStop")}>
+                      <Square aria-hidden />
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="danger" onClick={() => remove.mutate(c.id)} aria-label={t("common.delete")}>
+                    <Trash2 aria-hidden />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
     </Section>
   );

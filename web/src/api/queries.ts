@@ -37,7 +37,10 @@ export const keys = {
   accountEstimate: (id: string) => ["admin", "accounts", id, "estimate"] as const,
   accountKTrend: (id: string, days: number) => ["admin", "accounts", id, "k-trend", days] as const,
   accountQuota: (id: string, window: "5h" | "7d") => ["admin", "accounts", id, "quota", window] as const,
-  accountCost: (id: string, f: Q<"adminGetAccountCostCompare">) => ["admin", "accounts", id, "cost", f] as const,
+  accountProbes: (id: string) => ["admin", "accounts", id, "probes"] as const,
+  accountManagementUses: (id: string) => ["admin", "accounts", id, "management-uses"] as const,
+  quotaCalibrations: ["admin", "quota", "calibrations"] as const,
+  quotaWeights: ["admin", "quota", "weights"] as const,
   plans: ["admin", "plans"] as const,
   adminSubscriptions: (f: Q<"adminListSubscriptions">) => ["admin", "subscriptions", f] as const,
   settings: ["admin", "settings"] as const,
@@ -177,12 +180,22 @@ export const accountQuotaQuery = (id: string, window: "5h" | "7d") =>
       unwrap(api.GET("/admin/accounts/{accountId}/quota-series", { params: { path: { accountId: id }, query: { window } } })),
     retry: false,
   });
-export const accountCostQuery = (id: string, f: Q<"adminGetAccountCostCompare">) =>
+export const accountProbesQuery = (id: string) =>
   queryOptions({
-    queryKey: keys.accountCost(id, f),
-    queryFn: () => unwrap(api.GET("/admin/accounts/{accountId}/cost-compare", { params: { path: { accountId: id }, query: f } })),
-    retry: false,
+    queryKey: keys.accountProbes(id),
+    queryFn: () => unwrap(api.GET("/admin/accounts/{accountId}/probes", { params: { path: { accountId: id }, query: { limit: 20 } } })),
   });
+export const accountManagementUsesQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.accountManagementUses(id),
+    queryFn: () =>
+      unwrap(api.GET("/admin/accounts/{accountId}/management-uses", { params: { path: { accountId: id }, query: { limit: 20 } } })),
+  });
+export const quotaCalibrationsQuery = queryOptions({
+  queryKey: keys.quotaCalibrations,
+  queryFn: () => unwrap(api.GET("/admin/quota/calibrations")),
+});
+export const quotaWeightsQuery = queryOptions({ queryKey: keys.quotaWeights, queryFn: () => unwrap(api.GET("/admin/quota/weights")) });
 
 export const adminPlansQuery = queryOptions({ queryKey: keys.plans, queryFn: () => unwrap(api.GET("/admin/plans")) });
 

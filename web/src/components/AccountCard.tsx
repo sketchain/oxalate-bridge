@@ -25,7 +25,14 @@ export function AccountCard({ a }: { a: Schemas["Account"] }) {
             </Link>
           </h3>
           <div className="num mt-0.5 text-[11px] text-muted">
-            {a.tier || "—"} · k {a.k != null ? a.k.toFixed(2) : "—"} · {a.instance || "—"}
+            {a.tier || "—"} · k {a.k != null ? a.k.toFixed(2) : "—"} ·{" "}
+            {a.health?.problem ? (
+              <span className="font-semibold text-red">{t(`accounts.problem.${a.health.problem}`)}</span>
+            ) : a.has_management_key ? (
+              t("accounts.hasManagementKey")
+            ) : (
+              t("accounts.noManagementKey")
+            )}
           </div>
         </div>
         <StatusTag kind={kind} />
