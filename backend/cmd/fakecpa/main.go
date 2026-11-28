@@ -1,14 +1,14 @@
-// Command fakecpa runs fake CLIProxyAPI instances (with the cpa-quota plugin)
-// for local development: one Claude account per instance on consecutive
-// ports, each reporting quota, usage-bearing SSE / JSON responses and the
-// unified rate-limit headers. Reported usage grows with every call and the
-// windows roll over at their reset.
+// Command fakecpa runs fake CLIProxyAPI instances for local development: one
+// Claude account per instance on consecutive ports, each serving
+// usage-bearing SSE / JSON responses with the unified rate-limit headers and
+// the management API's credential list. Reported usage grows with every call
+// and the windows roll over at their reset.
 //
 //	fakecpa -listen 127.0.0.1:18400 -n 4
 //
 // Instance i (1-based) listens on port+i-1 and is named demo-<i>; its CPA key
-// is cpa-key-demo-<i> and its quota token quota-demo-<i> (bridge seed-demo
-// imports them with the same names).
+// is cpa-key-demo-<i> and its management key mgmt-key-demo-<i> (bridge
+// seed-demo imports them with the same names).
 package main
 
 import (
@@ -57,7 +57,7 @@ func main() {
 	for i := 1; i <= *n; i++ {
 		addr := net.JoinHostPort(host, strconv.Itoa(port+i-1))
 		// The quota figures come from fakecpa.DemoProfiles, which seed-demo
-		// also uses for the demonstration cpa-quota estimates.
+		// also uses for the demonstration utilization history.
 		c := fakecpa.NewUnstarted(fakecpa.DemoInstance(i))
 		c.ApplyDemo(fakecpa.DemoProfileFor(i), now)
 		c.BaseURL, c.Drift, c.Delay = "http://"+addr, true, *delay
@@ -69,7 +69,7 @@ func main() {
 				stop()
 			}
 		}()
-		log.Info("fake CPA", "instance", c.Instance, "url", c.BaseURL, "cpa_key", c.Key, "quota_token", c.QuotaToken, "tier", c.Tier)
+		log.Info("fake CPA", "instance", c.Instance, "url", c.BaseURL, "cpa_key", c.Key, "management_key", c.ManagementKey, "auth_index", c.AuthIndex())
 	}
 	<-ctx.Done()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

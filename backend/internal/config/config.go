@@ -19,7 +19,6 @@ type Config struct {
 	MetricsListen          string
 	DatabaseURL            string
 	Schema                 string
-	CPAQuotaSchema         string
 	RedisURL               string
 	SecretKey              []byte
 	TrustedProxies         []netip.Prefix
@@ -59,7 +58,6 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 		MetricsListen:          get("BRIDGE_METRICS_LISTEN", "127.0.0.1:9090"),
 		DatabaseURL:            get("BRIDGE_DATABASE_URL", ""),
 		Schema:                 get("BRIDGE_SCHEMA", "bridge"),
-		CPAQuotaSchema:         get("BRIDGE_CPA_QUOTA_SCHEMA", "cpa_quota"),
 		RedisURL:               get("BRIDGE_REDIS_URL", ""),
 		BootstrapAdminUsername: get("BRIDGE_BOOTSTRAP_ADMIN_USERNAME", ""),
 		BootstrapAdminPassword: get("BRIDGE_BOOTSTRAP_ADMIN_PASSWORD", ""),
@@ -81,9 +79,6 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if !identRe.MatchString(cfg.Schema) {
 		errs = append(errs, fmt.Errorf("BRIDGE_SCHEMA %q is not a plain lower-case identifier", cfg.Schema))
-	}
-	if !identRe.MatchString(cfg.CPAQuotaSchema) {
-		errs = append(errs, fmt.Errorf("BRIDGE_CPA_QUOTA_SCHEMA %q is not a plain lower-case identifier", cfg.CPAQuotaSchema))
 	}
 	key, err := base64.StdEncoding.DecodeString(get("BRIDGE_SECRET_KEY", ""))
 	switch {

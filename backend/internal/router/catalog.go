@@ -30,9 +30,36 @@ type Account struct {
 	ErrorReason        string
 	Watermark5hPercent *float64
 	MaxConcurrency     *int32
-	Instance           string
 	AuthIndex          string
 	Tier               string
+	ManualK            *float64
+	// ManagementKey is the account's CPA management key, empty when none.
+	ManagementKey string
+	// ExposedModels is the account's own exposed-model list (normalized);
+	// nil inherits the global list.
+	ExposedModels map[string]bool
+	// ProbeModel and ProbeIntervalSeconds override the global probe
+	// settings when set.
+	ProbeModel           string
+	ProbeIntervalSeconds int
+}
+
+// HasManagementKey reports whether the account has a CPA management key.
+func (a *Account) HasManagementKey() bool { return a.ManagementKey != "" }
+
+// NormalizedSet turns a model list into a set of normalized model names;
+// nil stays nil.
+func NormalizedSet(models []string) map[string]bool {
+	if models == nil {
+		return nil
+	}
+	set := make(map[string]bool, len(models))
+	for _, m := range models {
+		if n := billing.NormalizeModel(m); n != "" {
+			set[n] = true
+		}
+	}
+	return set
 }
 
 // Subscription is the routing view of a live plan subscription.
@@ -91,9 +118,24 @@ func (c *Catalog) ReloadDB(ctx context.Context) error {
 			c.log.Error("decrypt account key", "account", r.ID, "err", err)
 			continue
 		}
-		accounts[r.ID] = &Account{ID: r.ID, Name: r.Name, BaseURL: r.BaseUrl, CPAKey: key, Enabled: r.Enabled,
+		var mgmt string
+		if len(r.ManagementKeyEnc) > 0 {
+			if mgmt, err = c.box.Open(r.ManagementKeyEnc); err != nil {
+				c.log.Error("decrypt management key", "account", r.ID, "err", err)
+				mgmt = ""
+			}
+		}
+		a := &Account{ID: r.ID, Name: r.Name, BaseURL: r.BaseUrl, CPAKey: key, Enabled: r.Enabled,
 			Error: r.ErrorStatus, ErrorReason: r.ErrorReason, Watermark5hPercent: r.Watermark5hPercent,
-			MaxConcurrency: r.MaxConcurrency, Instance: r.Instance, AuthIndex: r.AuthIndex, Tier: r.Tier}
+			MaxConcurrency: r.MaxConcurrency, AuthIndex: r.AuthIndex, Tier: r.Tier, ManualK: r.ManualK,
+			ManagementKey: mgmt, ExposedModels: NormalizedSet(r.ExposedModels)}
+		if r.ProbeModel != nil {
+			a.ProbeModel = *r.ProbeModel
+		}
+		if r.ProbeIntervalSeconds != nil {
+			a.ProbeIntervalSeconds = int(*r.ProbeIntervalSeconds)
+		}
+		accounts[r.ID] = a
 		order = append(order, r.ID)
 	}
 	subRows, err := c.q.ListLiveSubscriptions(ctx)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sketchain/oxalate-bridge/backend/internal/cpa"
 	"github.com/sketchain/oxalate-bridge/backend/internal/fakecpa"
 	"github.com/sketchain/oxalate-bridge/backend/internal/server"
 	"github.com/sketchain/oxalate-bridge/backend/internal/testutil"
@@ -108,13 +109,13 @@ func setup(t *testing.T, o envOpts) *env {
 	e.admin = newClient(t, rep.URL())
 	e.admin.login("admin", "admin-password")
 	acc := e.admin.must("POST", "/admin/accounts", map[string]any{"name": "A", "base_url": e.cpaA.URL(),
-		"cpa_key": e.cpaA.Key, "quota_token": e.cpaA.QuotaToken}, 201)
+		"cpa_key": e.cpaA.Key, "tier": "max5x"}, 201)
 	e.accA = acc["id"].(string)
 	if o.secondAcct {
 		e.cpaB = fakecpa.New("b")
 		t.Cleanup(e.cpaB.Close)
 		acc := e.admin.must("POST", "/admin/accounts", map[string]any{"name": "B", "base_url": e.cpaB.URL(),
-			"cpa_key": e.cpaB.Key, "quota_token": e.cpaB.QuotaToken}, 201)
+			"cpa_key": e.cpaB.Key, "tier": "max5x"}, 201)
 		e.accB = acc["id"].(string)
 	}
 	u := e.admin.must("POST", "/admin/users", map[string]any{"username": "alice", "password": "alice-password"}, 201)
@@ -150,7 +151,33 @@ func setup(t *testing.T, o envOpts) *env {
 	ctx := context.Background()
 	testutil.Must(t, rep.App.Cat.ReloadDB(ctx))
 	testutil.Must(t, rep.App.Cat.ReloadRedis(ctx))
+	e.setQuota(e.accA, 10, 10, 20, 100)
+	if e.accB != "" {
+		e.setQuota(e.accB, 10, 10, 20, 100)
+	}
 	return e
+}
+
+// setQuota publishes an account's routing snapshot as the local estimator
+// would (safety factor 0.9, 5-hour reset in 3 hours, weekly reset in 4
+// days), so routing and availability tests do not depend on how much
+// history the estimator has seen.
+func (e *env) setQuota(account string, fiveUsed, fiveTotal, weekUsed, weekTotal float64) {
+	e.t.Helper()
+	now := time.Now().UTC()
+	fiveReset, weekReset := now.Add(3*time.Hour).Truncate(time.Second), now.Add(96*time.Hour).Truncate(time.Second)
+	k := weekTotal / fiveTotal
+	window := func(used, total float64, reset time.Time) *cpa.Window {
+		return &cpa.Window{UsedPercent: used, ResetAt: &reset, TotalUSD: total, RemainingUSD: 0.9 * total * (1 - used/100)}
+	}
+	snap := &cpa.Snapshot{FetchedAt: now, LastAttemptAt: now, DatabaseStatus: "available", EstimatesReady: true, Tier: "max5x", HasData: true,
+		Account: cpa.Account{AuthIndex: account, Tier: "max5x", State: "estimated", SafetyFactor: 0.9, ObservedAt: &now, K: &k,
+			FiveHour: window(fiveUsed, fiveTotal, fiveReset), Week: window(weekUsed, weekTotal, weekReset)}}
+	raw, err := json.Marshal(snap)
+	testutil.Must(e.t, err)
+	id := uuid.MustParse(account)
+	testutil.Must(e.t, e.rep.App.St.R.Set(context.Background(), e.rep.App.St.QuotaKey(id), raw, 0).Err())
+	e.rep.App.Cat.SetSnapshot(id, snap)
 }
 
 func (e *env) waitOutbox() {

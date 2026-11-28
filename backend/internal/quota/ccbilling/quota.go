@@ -104,6 +104,9 @@ type AccountQuota struct {
 	Week         WindowQuota     `json:"week"`
 	Estimate     EstimateSummary `json:"estimate"`
 	ModelWeights ModelWeights    `json:"model_weights"`
+	// Excluded is the cost left out of the segments, with the models that
+	// had no price (diagnostics).
+	Excluded ExcludedCost `json:"excluded"`
 }
 
 func timePointer(at time.Time) *time.Time {
@@ -143,7 +146,8 @@ func accountQuota(snap *snapshot, latest map[string]Observation, authIndex strin
 	status := accountStatus(snap, latest, authIndex, now)
 	params := snap.settings.AccountParams()
 	quota := AccountQuota{AuthIndex: authIndex, Tier: status.Tier, K: floatCopy(status.K), KAuto: floatCopy(status.KAuto),
-		TotalsFrom: status.TotalsFrom, SafetyFactor: params.SafetyFactor, ObservedAt: timePointer(status.ObservedAt), State: StateEstimated}
+		TotalsFrom: status.TotalsFrom, SafetyFactor: params.SafetyFactor, ObservedAt: timePointer(status.ObservedAt), State: StateEstimated,
+		Excluded: cached.excluded}
 	if status.ColdStart {
 		quota.State = StateCold
 	}

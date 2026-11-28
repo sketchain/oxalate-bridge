@@ -127,19 +127,20 @@ func (m *Manager) Loaded() bool { return m.snap.Load() != nil }
 // Settings returns the current settings.
 func (m *Manager) Settings() Settings { return *m.loaded.Load() }
 
-// Configure applies new settings. template is the settings of every account
-// the manager tracks. A non-empty allowed limits tracking to those auth
+// Configure applies new settings. Accounts listed in settings keep their own
+// settings; template is the settings of every other account the manager
+// tracks or discovers. A non-empty allowed limits tracking to those auth
 // indexes. Accounts already tracked keep being tracked when they still
 // qualify.
 func (m *Manager) Configure(settings Settings, template AccountSettings, allowed []string) (Settings, error) {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
 	accounts := map[string]AccountSettings{}
-	for index := range settings.Accounts {
-		accounts[index] = template
-	}
 	for index := range m.settings.Accounts {
 		accounts[index] = template
+	}
+	for index, account := range settings.Accounts {
+		accounts[index] = account
 	}
 	settings.Accounts = map[string]AccountSettings{}
 	for index, account := range accounts {

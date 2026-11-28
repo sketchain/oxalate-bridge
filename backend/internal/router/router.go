@@ -101,7 +101,7 @@ func (r *Router) EvalPlan(ctx context.Context, auth authcache.Info, normModel st
 	if !ok || !acc.Enabled || acc.Error {
 		return nil, reject(TierPlan, CodePlanAccountDown, relaymsg.PlanAccountDown, nil)
 	}
-	if !r.Cat.Serves(acc.ID, normModel) {
+	if !r.Routable(acc, normModel) {
 		return nil, reject(TierPlan, CodeModelNotServed, relaymsg.PlanModelNotServed, nil)
 	}
 	if exhausted, why := r.hardExhausted(ctx, acc.ID, now); exhausted {
@@ -242,7 +242,7 @@ func (r *Router) States(ctx context.Context, accounts []*Account, now time.Time)
 func (r *Router) Candidates(ctx context.Context, tier, normModel string, now time.Time, exclude map[uuid.UUID]bool) ([]Candidate, error) {
 	var pool []*Account
 	for _, a := range r.Cat.Accounts() {
-		if !a.Enabled || a.Error || exclude[a.ID] || !r.Cat.Serves(a.ID, normModel) {
+		if !a.Enabled || a.Error || exclude[a.ID] || !r.Routable(a, normModel) {
 			continue
 		}
 		pool = append(pool, a)
@@ -300,7 +300,58 @@ func (r *Router) AffinityTTL(oneHourCache bool) time.Duration {
 	return time.Duration(s.StickyTTLSeconds) * time.Second
 }
 
-// ServedModels lists the distinct model ids served by usable accounts.
+// GlobalExposes reports whether the global exposed-model list lets a
+// normalized model through (an empty list exposes every model).
+func (r *Router) GlobalExposes(normModel string) bool {
+	list := r.Settings.Get().ExposedModels
+	if len(list) == 0 {
+		return true
+	}
+	for _, m := range list {
+		if billing.NormalizeModel(m) == normModel {
+			return true
+		}
+	}
+	return false
+}
+
+// AccountExposes reports whether an account may be given a normalized
+// model: its own list when set, else the global list.
+func (r *Router) AccountExposes(a *Account, normModel string) bool {
+	if a.ExposedModels != nil {
+		return len(a.ExposedModels) == 0 || a.ExposedModels[normModel]
+	}
+	return r.GlobalExposes(normModel)
+}
+
+// Routable reports whether a request for a normalized model may go to an
+// account: the global list exposes it, the account's effective list does
+// and the account serves it.
+func (r *Router) Routable(a *Account, normModel string) bool {
+	return r.GlobalExposes(normModel) && r.AccountExposes(a, normModel) && r.Cat.Serves(a.ID, normModel)
+}
+
+// ProbeModel is an account's effective probe model.
+func (r *Router) ProbeModel(a *Account) string {
+	if a.ProbeModel != "" {
+		return a.ProbeModel
+	}
+	return r.Settings.Get().ProbeModel
+}
+
+// ProbeInterval is an account's effective least time between automatic
+// probes.
+func (r *Router) ProbeInterval(a *Account) time.Duration {
+	if a.ProbeIntervalSeconds > 0 {
+		return time.Duration(a.ProbeIntervalSeconds) * time.Second
+	}
+	return time.Duration(r.Settings.Get().ProbeIntervalSeconds) * time.Second
+}
+
+// ServedModels lists the model ids offered to users: the global exposed
+// list ∩ the union over usable accounts of (the account's effective exposed
+// list ∩ the models it serves). Keys narrow it further with their own
+// allowlist.
 func (r *Router) ServedModels() []string {
 	seen := map[string]bool{}
 	var out []string
@@ -309,10 +360,12 @@ func (r *Router) ServedModels() []string {
 			continue
 		}
 		for _, m := range r.Cat.ModelIDs(a.ID) {
-			if !seen[m] {
-				seen[m] = true
-				out = append(out, m)
+			norm := billing.NormalizeModel(m)
+			if seen[m] || !r.GlobalExposes(norm) || !r.AccountExposes(a, norm) {
+				continue
 			}
+			seen[m] = true
+			out = append(out, m)
 		}
 	}
 	return out

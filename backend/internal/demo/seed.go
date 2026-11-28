@@ -135,9 +135,9 @@ func (s *seeder) run(ctx context.Context) error {
 		{"key meters", s.keyMeters},
 		{"redeem codes", s.redeemCodes},
 		{"announcement", s.announcement},
-		{"cpa-quota demo schema", s.cpaQuota},
+		{"quota history", s.quotaHistory},
 		{"reconcile", s.reconcile},
-		{"stale account", s.staleAccount},
+		{"signed-out account", s.signedOutAccount},
 		{"notification prefs", s.notificationPrefs},
 	}
 	for _, st := range steps {
@@ -212,8 +212,11 @@ var accountNames = []string{"claude-max-tokyo", "claude-max-osaka", "claude-max-
 
 func (s *seeder) importAccounts(ctx context.Context) error {
 	for i := 1; i <= s.o.Accounts; i++ {
-		// A fake left over from an earlier run may still fail /quota.
-		if req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.fakeURL(i)+"/_fake/quota-status?code=0", nil); err == nil {
+		// A fake left over from an earlier run may still report a
+		// signed-out credential.
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.fakeURL(i)+"/_fake/credential",
+			strings.NewReader(`{"status":"active","status_message":"","requires_sign_in":false,"refresh_error":null}`))
+		if err == nil {
 			if resp, err := http.DefaultClient.Do(req); err == nil {
 				_ = resp.Body.Close()
 			}
@@ -229,7 +232,8 @@ func (s *seeder) importAccounts(ctx context.Context) error {
 			ID uuid.UUID `json:"id"`
 		}
 		if err := s.admin.call("POST", "/admin/accounts", map[string]any{"name": name, "base_url": s.fakeURL(i),
-			"cpa_key": "cpa-key-" + instance, "quota_token": "quota-" + instance, "note": "fakecpa " + instance}, &out); err != nil {
+			"cpa_key": "cpa-key-" + instance, "management_key": "mgmt-key-" + instance, "tier": fakecpa.DemoProfileFor(i).Tier,
+			"note": "fakecpa " + instance}, &out); err != nil {
 			return fmt.Errorf("import %s (is cmd/fakecpa running at %s?): %w", instance, s.fakeURL(i), err)
 		}
 		s.accounts = append(s.accounts, out.ID)
@@ -556,21 +560,6 @@ func (s *seeder) reconcile(ctx context.Context) error {
 	if !res.OK {
 		s.log.Warn("reconcile after seeding is not ok", "result", res)
 	}
-	return nil
-}
-
-// staleAccount makes the last fake instance fail /quota so its account goes
-// stale after stale_after_seconds (the panel then shows a stale account).
-func (s *seeder) staleAccount(ctx context.Context) error {
-	if s.o.Accounts < 4 {
-		return nil
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.fakeURL(s.o.Accounts)+"/_fake/quota-status?code=503", nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	_ = resp.Body.Close()
 	return nil
 }
 

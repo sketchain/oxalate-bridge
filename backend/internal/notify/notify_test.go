@@ -27,7 +27,7 @@ func TestRenderLocales(t *testing.T) {
 func TestDefaultsAndVisibility(t *testing.T) {
 	want := map[string]bool{AccountAuthError: true, AccountStale: true, SubscriptionPending: true, ReconcileMismatch: true,
 		StreamBacklogHigh: true, AccountFull: false, SafeguardEvent: false, BalanceLow: true, PlanExpiring: true,
-		AutoRenewFailed: true, KeyExhausted: false, SafeguardAppealNew: true, SafeguardAppealDone: true}
+		AutoRenewFailed: true, KeyExhausted: false, SafeguardAppealNew: true, SafeguardAppealDone: true, AccountCredential: true}
 	if len(Catalog) != len(want) {
 		t.Fatalf("catalog %d", len(Catalog))
 	}

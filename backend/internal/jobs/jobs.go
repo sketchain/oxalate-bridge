@@ -20,8 +20,10 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/db"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
 	"github.com/sketchain/oxalate-bridge/backend/internal/events"
+	"github.com/sketchain/oxalate-bridge/backend/internal/health"
 	"github.com/sketchain/oxalate-bridge/backend/internal/metrics"
 	"github.com/sketchain/oxalate-bridge/backend/internal/notify"
+	"github.com/sketchain/oxalate-bridge/backend/internal/quota"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
 	"github.com/sketchain/oxalate-bridge/backend/internal/rstate"
 	"github.com/sketchain/oxalate-bridge/backend/internal/safeguard"
@@ -48,12 +50,16 @@ type Runner struct {
 	ID       string
 	// RefreshPricesFn fetches the ratio table and stores it in PG and Redis.
 	RefreshPricesFn func(context.Context) error
-	// Avail is recomputed after every quota poll.
+	// Avail is recomputed after every quota refresh.
 	Avail *avail.Service
 	// Notify detects state changes and sends push notifications (nil = off).
 	Notify *notify.Service
 	// Safeguard keeps the Redis prompt blocklist in step with PG (nil = off).
 	Safeguard *safeguard.Service
+	// Quota runs the local quota estimator (nil = off).
+	Quota *quota.Service
+	// Health polls credential health and probes cooled accounts (nil = off).
+	Health *health.Service
 
 	leader atomic.Bool
 	mu     sync.Mutex
@@ -152,7 +158,10 @@ type task struct {
 
 func (r *Runner) tasks(set settings.Values) []task {
 	return []task{
-		{"quota", time.Duration(set.QuotaPollSeconds) * time.Second, r.PollQuotas},
+		{"quota", time.Duration(set.QuotaRefreshSeconds) * time.Second, r.RefreshQuota},
+		{"credentials", time.Duration(set.CredentialPollSeconds) * time.Second, r.pollCredentials},
+		{"probes", 30 * time.Second, r.probeCooled},
+		{"audit_prune", 6 * time.Hour, r.pruneAudit},
 		{"models", time.Duration(set.ModelsPollMinutes) * time.Minute, r.PollModels},
 		{"prices", time.Hour, r.maybeRefreshPrices},
 		{"subscriptions", time.Minute, r.subscriptions},
@@ -184,91 +193,59 @@ func (r *Runner) syncBlocklist(ctx context.Context) error {
 
 // ---- quota and models ------------------------------------------------------
 
-// PollQuotas fetches /quota for every enabled account.
-func (r *Runner) PollQuotas(ctx context.Context) error {
-	accounts, err := r.Store.Q.ListAccounts(ctx)
-	if err != nil {
-		return err
+// RefreshQuota folds new requests and quota headers into the local
+// estimates and publishes every account's routing snapshot.
+func (r *Runner) RefreshQuota(ctx context.Context) error {
+	if r.Quota == nil {
+		return nil
 	}
-	var wg sync.WaitGroup
-	changed := atomic.Bool{}
-	for _, a := range accounts {
-		if !a.Enabled {
-			continue
+	snaps, refreshErr := r.Quota.Refresh(ctx)
+	now := time.Now().UTC()
+	staleAfter := time.Duration(r.Settings.Get().StaleAfterSeconds) * time.Second
+	names := map[uuid.UUID]string{}
+	for _, a := range r.Cat.Accounts() {
+		names[a.ID] = a.Name
+	}
+	for id, snap := range snaps {
+		r.Cat.SetSnapshot(id, snap)
+		if r.Hub != nil {
+			r.Hub.Publish(ctx, "account_status", map[string]any{
+				"account_id": id, "name": names[id], "fetched_at": snap.FetchedAt, "last_error": snap.LastError,
+				"stale": snap.Stale(now, staleAfter), "snapshot": snap,
+			})
 		}
-		wg.Add(1)
-		go func(a sqlc.Account) {
-			defer wg.Done()
-			if r.pollQuota(ctx, a) {
-				changed.Store(true)
-			}
-		}(a)
-	}
-	wg.Wait()
-	if changed.Load() {
-		_ = r.Store.InTx(ctx, func(tx *store.Tx) error { return tx.RoutingChanged(ctx) })
 	}
 	if r.Avail != nil {
 		if _, err := r.Avail.Refresh(ctx); err != nil {
 			r.Log.Warn("refresh availability", "err", err)
 		}
 	}
-	return nil
+	return refreshErr
 }
 
-func (r *Runner) loadSnapshot(ctx context.Context, id uuid.UUID) *cpa.Snapshot {
-	raw, err := r.St.R.Get(ctx, r.St.QuotaKey(id)).Bytes()
-	if err != nil {
-		return &cpa.Snapshot{}
+// pollCredentials reads the credential health of accounts with a CPA
+// management key.
+func (r *Runner) pollCredentials(ctx context.Context) error {
+	if r.Health == nil {
+		return nil
 	}
-	var s cpa.Snapshot
-	if json.Unmarshal(raw, &s) != nil {
-		return &cpa.Snapshot{}
-	}
-	return &s
+	return r.Health.Poll(ctx)
 }
 
-// pollQuota refreshes one account and reports whether its quota identity
-// fields changed in PostgreSQL.
-func (r *Runner) pollQuota(ctx context.Context, a sqlc.Account) bool {
-	now := time.Now().UTC()
-	snap := r.loadSnapshot(ctx, a.ID)
-	token, err := r.Box.Open(a.QuotaTokenEnc)
-	var resp *cpa.QuotaResponse
-	if err == nil {
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		resp, err = r.CPA.Quota(cctx, a.BaseUrl, token)
-		cancel()
+// probeCooled probes accounts CPA cools while the bridge sees headroom.
+func (r *Runner) probeCooled(ctx context.Context) error {
+	if r.Health == nil {
+		return nil
 	}
-	changed := false
-	snap.LastAttemptAt = now
-	if err != nil {
-		snap.LastError = err.Error()
-		if snap.FailingSince.IsZero() {
-			snap.FailingSince = now
-		}
-	} else {
-		acc := resp.Accounts[0]
-		*snap = cpa.Snapshot{FetchedAt: now, LastAttemptAt: now, DatabaseStatus: resp.Database.Status,
-			EstimatesReady: resp.Estimates.Loaded, Instance: resp.Instance, Tier: resp.Tier, Account: acc, HasData: true}
-		if a.Instance != resp.Instance || a.Tier != resp.Tier || a.AuthIndex != acc.AuthIndex {
-			if err := r.Store.Q.UpdateAccountQuotaInfo(ctx, sqlc.UpdateAccountQuotaInfoParams{ID: a.ID, Instance: resp.Instance,
-				Tier: resp.Tier, AuthIndex: acc.AuthIndex}); err == nil {
-				changed = true
-			}
-		}
-	}
-	raw, _ := json.Marshal(snap)
-	if err := r.St.R.Set(ctx, r.St.QuotaKey(a.ID), raw, 0).Err(); err != nil {
-		r.Log.Warn("store snapshot", "account", a.ID, "err", err)
-	}
-	r.Cat.SetSnapshot(a.ID, snap)
-	staleAfter := time.Duration(r.Settings.Get().StaleAfterSeconds) * time.Second
-	r.Hub.Publish(ctx, "account_status", map[string]any{
-		"account_id": a.ID, "name": a.Name, "fetched_at": snap.FetchedAt, "last_error": snap.LastError,
-		"stale": snap.Stale(now, staleAfter), "snapshot": snap,
-	})
-	return changed
+	return r.Health.ProbeCooled(ctx)
+}
+
+// auditRetention is how long management key uses and probes are kept.
+const auditRetention = 30 * 24 * time.Hour
+
+func (r *Runner) pruneAudit(ctx context.Context) error {
+	before := time.Now().Add(-auditRetention)
+	return errors.Join(r.Store.Q.PruneManagementKeyUses(ctx, before), r.Store.Q.PruneAccountProbes(ctx, before))
 }
 
 // PollModels refreshes the model list of every enabled account.
@@ -484,6 +461,11 @@ func (r *Runner) AccountObservations(ctx context.Context, now time.Time) ([]noti
 		o := notify.AccountObs{ID: a.ID, Name: a.Name}
 		if a.Enabled {
 			o.AuthError, o.Reason = a.ErrorStatus, a.ErrorReason
+			if r.Health != nil && len(a.ManagementKeyEnc) > 0 {
+				if h := r.Health.Get(ctx, a.ID); h != nil && h.Error == "" {
+					o.Credential, o.CredentialDetail = h.Problem(), h.Describe()
+				}
+			}
 			if snap := r.Cat.Snapshot(a.ID); snap != nil && snap.HasData {
 				if snap.Stale(now, staleAfter) {
 					o.Stale, o.Age = true, now.Sub(snap.FetchedAt)

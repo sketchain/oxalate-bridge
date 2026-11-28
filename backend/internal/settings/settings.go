@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
+	"github.com/sketchain/oxalate-bridge/backend/internal/quota/ccbilling"
 )
 
 // Values is the full set of runtime settings.
@@ -27,20 +28,22 @@ type Values struct {
 	HoldCapMicro             int64              `json:"hold_cap_micro"`
 	HoldDefaultMaxTokens     int64              `json:"hold_default_max_tokens"`
 	MaxRetries               int                `json:"max_retries"`
-	QuotaPollSeconds         int                `json:"quota_poll_seconds"`
-	StaleAfterSeconds        int                `json:"stale_after_seconds"`
-	ModelsPollMinutes        int                `json:"models_poll_minutes"`
-	PriceURL                 string             `json:"price_url"`
-	PriceRefreshHours        int                `json:"price_refresh_hours"`
-	UpstreamIdleTimeoutSecs  int                `json:"upstream_idle_timeout_seconds"`
-	AutoRenewLeadHours       int                `json:"auto_renew_lead_hours"`
-	Cooldown5xxSeconds       int                `json:"cooldown_5xx_seconds"`
-	Cooldown429Seconds       int                `json:"cooldown_429_default_seconds"`
-	PublicQueryIPPerMinute   int                `json:"public_query_ip_per_minute"`
-	PublicQueryKeyPerMinute  int                `json:"public_query_key_per_minute"`
-	StatusKeyPerMinute       int                `json:"status_key_per_minute"`
-	AdminTokenPerMinute      int                `json:"admin_token_per_minute"`
-	StreamBacklogThreshold   int                `json:"stream_backlog_threshold"`
+	// QuotaRefreshSeconds is how often the leader folds new requests and
+	// quota headers into the local estimates.
+	QuotaRefreshSeconds     int    `json:"quota_refresh_seconds"`
+	StaleAfterSeconds       int    `json:"stale_after_seconds"`
+	ModelsPollMinutes       int    `json:"models_poll_minutes"`
+	PriceURL                string `json:"price_url"`
+	PriceRefreshHours       int    `json:"price_refresh_hours"`
+	UpstreamIdleTimeoutSecs int    `json:"upstream_idle_timeout_seconds"`
+	AutoRenewLeadHours      int    `json:"auto_renew_lead_hours"`
+	Cooldown5xxSeconds      int    `json:"cooldown_5xx_seconds"`
+	Cooldown429Seconds      int    `json:"cooldown_429_default_seconds"`
+	PublicQueryIPPerMinute  int    `json:"public_query_ip_per_minute"`
+	PublicQueryKeyPerMinute int    `json:"public_query_key_per_minute"`
+	StatusKeyPerMinute      int    `json:"status_key_per_minute"`
+	AdminTokenPerMinute     int    `json:"admin_token_per_minute"`
+	StreamBacklogThreshold  int    `json:"stream_backlog_threshold"`
 	// VAPIDSubject is the Web Push contact; empty = BRIDGE_VAPID_SUBJECT.
 	VAPIDSubject string `json:"vapid_subject"`
 	// RelayErrorLocale is the language of error.message in /v1 answers
@@ -56,7 +59,43 @@ type Values struct {
 	// characters) that is added to the prompt blocklist; shorter prompts
 	// ("继续", "yes") would block everyone.
 	SafeguardHashMinChars int `json:"safeguard_hash_min_chars"`
+	// ExposedModels are the models offered to users (empty = every served
+	// model). Accounts can narrow or replace it with their own list.
+	ExposedModels []string `json:"exposed_models"`
+	// ProbeModel is the model of an availability probe; accounts can
+	// override it.
+	ProbeModel string `json:"probe_model"`
+	// ProbeIntervalSeconds is the least time between two automatic probes
+	// of one account; accounts can override it.
+	ProbeIntervalSeconds int `json:"probe_interval_seconds"`
+	// CredentialPollSeconds is how often accounts with a CPA management key
+	// have their credential health read.
+	CredentialPollSeconds int `json:"credential_poll_seconds"`
+	// QuotaEstimator are the estimator's parameters, tiers and model
+	// weights; per-account tier and manual k live on the account.
+	QuotaEstimator QuotaEstimator `json:"quota_estimator"`
 }
+
+// QuotaEstimator is the global part of the estimator settings.
+type QuotaEstimator struct {
+	Params  ccbilling.Params         `json:"params"`
+	Tiers   []ccbilling.Tier         `json:"tiers"`
+	Weights ccbilling.WeightSettings `json:"weights"`
+}
+
+// DefaultQuotaEstimator are the estimator's documented defaults.
+func DefaultQuotaEstimator() QuotaEstimator {
+	d := ccbilling.DefaultSettings()
+	return QuotaEstimator{Params: d.Params, Tiers: d.Tiers, Weights: d.Weights}
+}
+
+// Estimator returns the estimator settings without accounts, normalized.
+func (q QuotaEstimator) Estimator() (ccbilling.Settings, error) {
+	return ccbilling.Settings{Params: q.Params, Tiers: q.Tiers, Weights: q.Weights, Accounts: map[string]ccbilling.AccountSettings{}}.Normalized()
+}
+
+// DefaultProbeModel is the probe model when none is configured.
+const DefaultProbeModel = "claude-sonnet-5-5"
 
 // Bounds of the public endpoint rate limits (requests per minute).
 const (
@@ -98,7 +137,7 @@ func Defaults() Values {
 		HoldCapMicro:             1_000_000,
 		HoldDefaultMaxTokens:     4096,
 		MaxRetries:               2,
-		QuotaPollSeconds:         30,
+		QuotaRefreshSeconds:      15,
 		StaleAfterSeconds:        180,
 		ModelsPollMinutes:        10,
 		PriceURL:                 "https://toll.icmp.day/api/ratio_config",
@@ -117,6 +156,12 @@ func Defaults() Values {
 		SafeguardDefaultAllowance:  3,
 		SafeguardDefaultResetCards: 1,
 		SafeguardHashMinChars:      16,
+
+		ExposedModels:         []string{},
+		ProbeModel:            DefaultProbeModel,
+		ProbeIntervalSeconds:  300,
+		CredentialPollSeconds: 60,
+		QuotaEstimator:        DefaultQuotaEstimator(),
 	}
 }
 
@@ -147,10 +192,18 @@ func (v Values) Validate() error {
 		return fmt.Errorf("hold_default_max_tokens must be positive")
 	case v.MaxRetries < 0 || v.MaxRetries > 10:
 		return fmt.Errorf("max_retries must be within 0..10")
-	case v.QuotaPollSeconds < 5:
-		return fmt.Errorf("quota_poll_seconds must be >= 5")
-	case v.StaleAfterSeconds < v.QuotaPollSeconds:
-		return fmt.Errorf("stale_after_seconds must be >= quota_poll_seconds")
+	case v.QuotaRefreshSeconds < 5 || v.QuotaRefreshSeconds > 3600:
+		return fmt.Errorf("quota_refresh_seconds must be within 5..3600")
+	case v.StaleAfterSeconds < v.QuotaRefreshSeconds:
+		return fmt.Errorf("stale_after_seconds must be >= quota_refresh_seconds")
+	case strings.TrimSpace(v.ProbeModel) == "" || len(v.ProbeModel) > 200:
+		return fmt.Errorf("probe_model must be a model id")
+	case v.ProbeIntervalSeconds < 30 || v.ProbeIntervalSeconds > 86400:
+		return fmt.Errorf("probe_interval_seconds must be within 30..86400")
+	case v.CredentialPollSeconds < 15 || v.CredentialPollSeconds > 3600:
+		return fmt.Errorf("credential_poll_seconds must be within 15..3600")
+	case len(v.ExposedModels) > 200:
+		return fmt.Errorf("exposed_models holds at most 200 models")
 	case v.ModelsPollMinutes < 1:
 		return fmt.Errorf("models_poll_minutes must be >= 1")
 	case v.PriceRefreshHours < 1:
@@ -186,6 +239,14 @@ func (v Values) Validate() error {
 		if m < 0 {
 			return fmt.Errorf("model multiplier of %q must be >= 0", model)
 		}
+	}
+	for _, m := range v.ExposedModels {
+		if strings.TrimSpace(m) == "" || len(m) > 200 {
+			return fmt.Errorf("exposed_models must hold model ids")
+		}
+	}
+	if _, err := v.QuotaEstimator.Estimator(); err != nil {
+		return fmt.Errorf("quota_estimator: %w", err)
 	}
 	return nil
 }
@@ -243,10 +304,24 @@ func Merge(base Values, rows []sqlc.Setting) (Values, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return base, fmt.Errorf("decode settings: %w", err)
 	}
-	if out.ModelMultipliers == nil {
-		out.ModelMultipliers = map[string]float64{}
-	}
+	out.fill()
 	return out, nil
+}
+
+// fill replaces nil collections with empty ones.
+func (v *Values) fill() {
+	if v.ModelMultipliers == nil {
+		v.ModelMultipliers = map[string]float64{}
+	}
+	if v.ExposedModels == nil {
+		v.ExposedModels = []string{}
+	}
+	if v.QuotaEstimator.Tiers == nil {
+		v.QuotaEstimator.Tiers = ccbilling.DefaultTiers()
+	}
+	if v.QuotaEstimator.Weights.Items == nil {
+		v.QuotaEstimator.Weights.Items = []ccbilling.WeightItem{}
+	}
 }
 
 // ToMap renders values as key -> JSON for storage and the API.
@@ -281,9 +356,7 @@ func Patch(v Values, patch map[string]json.RawMessage) (Values, []string, error)
 	if err := dec.Decode(&out); err != nil {
 		return v, nil, fmt.Errorf("invalid settings: %w", err)
 	}
-	if out.ModelMultipliers == nil {
-		out.ModelMultipliers = map[string]float64{}
-	}
+	out.fill()
 	if err := out.Validate(); err != nil {
 		return v, nil, err
 	}
