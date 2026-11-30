@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: oxalate-bridge panel API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Panel API of oxalate-bridge. This file is the single source of truth: the
     backend server code is generated from it with oapi-codegen (chi strict
@@ -910,9 +910,9 @@ paths:
       operationId: adminValidateAccount
       summary: Check a connection without saving anything (the import dialog's first step).
       description: |
-        Calls /quota and /v1/models exactly like an import and returns what was
-        detected (instance, subscription, tier, auth_index). Always 200; `ok` tells
-        whether an import with the same values would pass.
+        Calls /v1/models with the CPA key and, when a management key is given,
+        the CPA management API's credential list, exactly like an import. Always
+        200; `ok` tells whether an import with the same values would pass.
       requestBody:
         required: true
         content:
@@ -944,11 +944,13 @@ paths:
       x-admin-token-scope: write
       tags: [admin-accounts]
       operationId: adminCreateAccount
-      summary: Import an account. /quota and /v1/models must both succeed before it is saved.
+      summary: Import an account. /v1/models (and the management API when a management key is given) must succeed before it is saved.
       description: |
-        /quota must be served by cpa-quota v0.1.0 or later and list the account (set
-        `auth_indexes` in cpa-quota so each CPA reports exactly one account); otherwise the
-        import fails with 422 `upstream_validation_failed` ("quota response lists no account").
+        The CPA must run with `passthrough-headers: true` so its responses carry the
+        `anthropic-ratelimit-unified-*` headers the bridge estimates the quota from.
+        With a management key, the management API must list exactly one Claude
+        credential (or the one named by `auth_index`); otherwise the import fails
+        with 422 `upstream_validation_failed`.
       requestBody:
         required: true
         content:
@@ -1036,7 +1038,7 @@ paths:
       x-admin-token-scope: write
       tags: [admin-accounts]
       operationId: adminTestAccount
-      summary: Call /quota and /v1/models now; a full pass clears the error state and cooldown.
+      summary: Call /v1/models (and the management API when the account has a key) now; a full pass clears the error state and cooldown.
       responses:
         '200':
           description: Test result.
@@ -1053,18 +1055,16 @@ paths:
       x-admin-token-scope: read
       tags: [admin-accounts]
       operationId: adminGetAccountEstimate
-      summary: The account's row of the cpa-quota `estimates` table (read only).
+      summary: The account's latest local quota estimate.
       description: |
-        Located by the account's `instance` and `auth_index`. `detail` is the full
-        account object JSON exactly as cpa-quota stored it. 404 when cpa-quota has
-        no estimate for the account yet; 503 `cpa_quota_unavailable` when the
-        cpa-quota schema or table is missing or the query times out.
+        Computed by the bridge's estimator from the account's request costs and the
+        unified utilization headers. 404 before the estimator stored an estimate.
       responses:
         '200':
-          description: The estimate row.
+          description: The estimate.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CpaQuotaEstimate' }
+              schema: { $ref: '#/components/schemas/QuotaEstimate' }
         default: { $ref: '#/components/responses/Error' }
   /admin/accounts/{accountId}/k-trend:
     parameters:
@@ -1074,7 +1074,7 @@ paths:
       x-admin-token-scope: read
       tags: [admin-accounts]
       operationId: adminGetAccountKTrend
-      summary: Rows of the cpa-quota `k_trend_daily` table for the account (read only).
+      summary: The account's daily k trend from the local estimator.
       parameters:
         - name: days
           in: query
@@ -1095,9 +1095,9 @@ paths:
       x-admin-token-scope: read
       tags: [admin-accounts]
       operationId: adminGetAccountQuotaSeries
-      summary: Reported utilization of one window over time (cpa-quota `quota_report_windows`, read only).
+      summary: Reported utilization of one window over time (from the unified headers the bridge recorded).
       description: |
-        Rows with `limit_key = 'unified'` and `seconds` = 18000 (`5h`) or 604800 (`7d`),
+        Unified reports with a window of 18000 seconds (`5h`) or 604800 seconds (`7d`),
         ordered by time. When more than 2000 points fall in the range, the range is cut
         into 2000 equal time buckets and the last point of each bucket is returned
         (`downsampled` = true).
@@ -1121,35 +1121,164 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/QuotaSeries' }
         default: { $ref: '#/components/responses/Error' }
-  /admin/accounts/{accountId}/cost-compare:
+  /admin/accounts/{accountId}/credential-check:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: write
+      tags: [admin-accounts]
+      operationId: adminCheckAccountCredential
+      summary: Read the account's credential health from the CPA management API now and act on it.
+      description: |
+        A confirmed problem (sign-in needed, refresh failed, banned) marks the account in
+        error; a clean credential lifts a mark set by an earlier check. 422
+        `no_management_key` when the account has no management key. The call is audited.
+      responses:
+        '200':
+          description: The health just read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountHealth' }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/accounts/{accountId}/probe:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: write
+      tags: [admin-accounts]
+      operationId: adminProbeAccount
+      summary: Send one probe request with the account's probe model now.
+      description: |
+        With a management key, CPA's cooldown of the credential is reset first. A success
+        lifts the bridge's own cooldown. The probe is logged.
+      responses:
+        '200':
+          description: The probe result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountProbe' }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/accounts/{accountId}/probes:
     parameters:
       - $ref: '#/components/parameters/AccountId'
     get:
       security: [{ cookieAuth: [] }, { adminToken: [] }]
       x-admin-token-scope: read
       tags: [admin-accounts]
-      operationId: adminGetAccountCostCompare
-      summary: Upstream cost per time bucket as seen by cpa-quota and by this bridge.
-      description: |
-        For each UTC bucket: the sum of cpa-quota `requests.cost_usd` with
-        `accounting = 'complete'` (bucketed by request start, `requested_ns`) next to the
-        sum of this bridge's `usage_hourly.upstream_cost_micro` for the account
-        (bucketed by request start hour). Requests the CPA instance served without
-        going through the bridge only appear on the cpa-quota side.
+      operationId: adminListAccountProbes
+      summary: The account's latest probes, newest first (kept 30 days).
       parameters:
-        - $ref: '#/components/parameters/FromRequired'
-        - $ref: '#/components/parameters/ToRequired'
-        - name: bucket
-          in: query
-          schema: { type: string, enum: [hour, day], default: hour }
+        - $ref: '#/components/parameters/Limit'
       responses:
         '200':
-          description: Side-by-side costs, oldest bucket first; buckets with no data on either side are omitted.
+          description: Probes.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CostCompare' }
+              schema: { $ref: '#/components/schemas/AccountProbeList' }
         default: { $ref: '#/components/responses/Error' }
-
+  /admin/accounts/{accountId}/management-uses:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: read
+      tags: [admin-accounts]
+      operationId: adminListManagementKeyUses
+      summary: Every call made with the account's management key, newest first (kept 30 days).
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Management key uses.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagementKeyUseList' }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/quota/rebuild:
+    post:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: write
+      tags: [admin-system]
+      operationId: adminRebuildQuota
+      summary: Discard the estimator's segments and k evidence and rebuild them from the retained history.
+      description: |
+        Works for up to 20 seconds now; the leader's next refreshes finish the rest.
+        Estimates keep their last values meanwhile.
+      responses:
+        '204': { description: Rebuild started. }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/quota/weights:
+    get:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: read
+      tags: [admin-system]
+      operationId: adminGetQuotaWeights
+      summary: The model quota multipliers, pooled over every account.
+      responses:
+        '200':
+          description: The stored weight estimate.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QuotaWeights' }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/quota/calibrations:
+    get:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: read
+      tags: [admin-system]
+      operationId: adminListQuotaCalibrations
+      summary: Every model calibration run, newest first.
+      responses:
+        '200':
+          description: Calibrations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QuotaCalibrationList' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: write
+      tags: [admin-system]
+      operationId: adminStartQuotaCalibration
+      summary: Start calibrating a model test item (settings quota_estimator.weights.items) on an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuotaCalibrationStart' }
+      responses:
+        '201':
+          description: The started calibration.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QuotaCalibration' }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/quota/calibrations/{calibrationId}:
+    parameters:
+      - $ref: '#/components/parameters/CalibrationId'
+    delete:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: write
+      tags: [admin-system]
+      operationId: adminDeleteQuotaCalibration
+      summary: Delete a calibration and its result.
+      responses:
+        '204': { description: Deleted. }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/quota/calibrations/{calibrationId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/CalibrationId'
+    post:
+      security: [{ cookieAuth: [] }, { adminToken: [] }]
+      x-admin-token-scope: write
+      tags: [admin-system]
+      operationId: adminStopQuotaCalibration
+      summary: End a running calibration.
+      responses:
+        '204': { description: Stopped. }
+        default: { $ref: '#/components/responses/Error' }
   /admin/plans:
     get:
       security: [{ cookieAuth: [] }, { adminToken: [] }]
@@ -1970,6 +2099,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    CalibrationId:
+      name: calibrationId
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
     EventId:
       name: eventId
       in: path
@@ -2058,7 +2192,7 @@ components:
                 forbidden, csrf_header_missing, not_found, conflict,
                 rate_limited, insufficient_balance, invalid_state,
                 upstream_validation_failed, unsupported_subscription,
-                account_has_subscriptions, cpa_quota_unavailable, redeem_code_invalid,
+                account_has_subscriptions, no_management_key, redeem_code_invalid,
                 redeem_code_used, redeem_code_void, redeem_code_expired, redeem_locked,
                 admin_token_invalid, admin_token_expired, admin_token_revoked,
                 admin_token_ip_denied, admin_token_read_only, admin_token_forbidden,
@@ -2710,7 +2844,7 @@ components:
           type: string
           description: |
             Raw detail behind `status_reason_code` (upstream error text, cooldown reason, last
-            /quota error); may be empty. Not translated: show it only as a detail.
+            estimator error); may be empty. Not translated: show it only as a detail.
         status_reason_code:
           type: string
           description: |
@@ -2731,13 +2865,13 @@ components:
         stale: { type: boolean }
         cooldown_until: { type: string, format: date-time, nullable: true }
         hard_exhausted: { type: boolean }
-        state: { type: string, description: 'cpa-quota account state: cold or estimated.' }
+        state: { type: string, description: 'Estimator state of the account: cold or estimated.' }
         safety_factor: { type: number, format: double }
         observed_at: { type: string, format: date-time, nullable: true }
         fetched_at: { type: string, format: date-time, nullable: true }
-        last_error: { type: string }
+        last_error: { type: string, description: The estimator's last refresh error. }
         database_status: { type: string }
-        estimates_loaded: { type: boolean }
+        estimates_loaded: { type: boolean, description: The estimator has computed its first snapshot. }
         five_hour:
           allOf:
             - $ref: '#/components/schemas/QuotaWindow'
@@ -2762,7 +2896,9 @@ components:
       enum: [error, disabled, cooldown, five_hour_full, week_full, stale, penalized, normal]
     Account:
       type: object
-      required: [id, name, base_url, enabled, note, instance, tier, auth_index, watermark_5h_percent_effective, created_at, updated_at, runtime, sold_weekly_quota_micro, sold_upstream_micro]
+      required: [id, name, base_url, enabled, note, tier, auth_index, has_management_key, exposed_models_effective,
+                 probe_model_effective, probe_interval_seconds_effective, watermark_5h_percent_effective, created_at, updated_at,
+                 runtime, sold_weekly_quota_micro, sold_upstream_micro]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -2772,9 +2908,32 @@ components:
         watermark_5h_percent_effective: { type: number, format: double }
         max_concurrency: { type: integer, nullable: true }
         note: { type: string }
-        instance: { type: string }
-        tier: { type: string }
-        auth_index: { type: string }
+        tier: { type: string, description: Subscription tier (an id of settings quota_estimator.tiers). }
+        auth_index:
+          type: string
+          description: |
+            The CPA credential index the management API acts on; empty = the CPA's only
+            Claude credential (filled in by the first management call).
+        manual_k: { type: number, format: double, nullable: true, description: Overrides the estimated k when set. }
+        has_management_key: { type: boolean, description: A CPA management key is stored (it is never returned). }
+        health:
+          allOf:
+            - $ref: '#/components/schemas/AccountHealth'
+          nullable: true
+          description: Credential health from the last management API read; null without a management key or before the first read.
+        exposed_models:
+          type: array
+          items: { type: string }
+          nullable: true
+          description: The account's own exposed models; null = inherit the global `exposed_models`.
+        exposed_models_effective:
+          type: array
+          items: { type: string }
+          description: The models the account may serve (own list, else global); empty = every model it serves.
+        probe_model: { type: string, nullable: true, description: Own probe model; null = inherit. }
+        probe_model_effective: { type: string }
+        probe_interval_seconds: { type: integer, nullable: true, description: Own probe interval; null = inherit. }
+        probe_interval_seconds_effective: { type: integer }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         runtime: { $ref: '#/components/schemas/AccountRuntime' }
@@ -2790,14 +2949,12 @@ components:
           type: integer
           format: int64
           nullable: true
-          description: The account's reported week total (week.total_usd, before the safety factor); null when unknown.
+          description: The account's estimated week total (week.total_usd, before the safety factor); null when unknown.
         k:
           type: number
           format: double
           nullable: true
-          description: |
-            k = week total ÷ 5-hour total. Taken from the account's /quota response (accounts[0].k);
-            when the response has none, from the cpa-quota estimate's k. Null when neither is known.
+          description: k = week total ÷ 5-hour total from the local estimate (manual k when set). Null when unknown.
     AccountList:
       type: object
       required: [items, summary]
@@ -2808,35 +2965,57 @@ components:
         summary: { $ref: '#/components/schemas/OverviewAccounts' }
     AccountCreate:
       type: object
-      required: [name, base_url, cpa_key, quota_token]
+      required: [name, base_url, cpa_key, tier]
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
         base_url: { type: string, minLength: 1 }
         cpa_key: { type: string, minLength: 1 }
-        quota_token: { type: string, minLength: 1 }
+        management_key: { type: string, description: Optional CPA management key (management.secret-key); stored encrypted. }
+        tier: { type: string, minLength: 1 }
+        auth_index: { type: string, description: Optional CPA credential index; empty = the CPA's only Claude credential. }
+        manual_k: { type: number, format: double, nullable: true, exclusiveMinimum: true, minimum: 0 }
+        exposed_models:
+          type: array
+          items: { type: string }
+          nullable: true
+        probe_model: { type: string, nullable: true }
+        probe_interval_seconds: { type: integer, nullable: true, minimum: 30, maximum: 86400 }
         enabled: { type: boolean, default: true }
         watermark_5h_percent: { type: number, format: double, minimum: 0, maximum: 100, nullable: true }
         max_concurrency: { type: integer, minimum: 0, nullable: true }
         note: { type: string }
     AccountUpdate:
       type: object
-      description: Fields left out keep their value (secrets are never returned; omit them to keep them).
+      description: |
+        Fields left out keep their value (secrets are never returned; omit them to keep
+        them). `management_key` = "" removes the management key. null on the nullable
+        fields clears the account's own value (inherit the global one).
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
         base_url: { type: string, minLength: 1 }
         cpa_key: { type: string, minLength: 1 }
-        quota_token: { type: string, minLength: 1 }
+        management_key: { type: string }
+        tier: { type: string, minLength: 1 }
+        auth_index: { type: string }
+        manual_k: { type: number, format: double, nullable: true, exclusiveMinimum: true, minimum: 0 }
+        exposed_models:
+          type: array
+          items: { type: string }
+          nullable: true
+        probe_model: { type: string, nullable: true }
+        probe_interval_seconds: { type: integer, nullable: true, minimum: 30, maximum: 86400 }
         enabled: { type: boolean }
         watermark_5h_percent: { type: number, format: double, minimum: 0, maximum: 100, nullable: true }
         max_concurrency: { type: integer, minimum: 0, nullable: true }
         note: { type: string }
     AccountValidateRequest:
       type: object
-      required: [base_url, cpa_key, quota_token]
+      required: [base_url, cpa_key]
       properties:
         base_url: { type: string, minLength: 1 }
         cpa_key: { type: string, minLength: 1 }
-        quota_token: { type: string, minLength: 1 }
+        management_key: { type: string }
+        auth_index: { type: string }
     EnabledRequest:
       type: object
       required: [enabled]
@@ -2844,19 +3023,88 @@ components:
         enabled: { type: boolean }
     AccountTestResult:
       type: object
-      required: [ok, quota_ok, models_ok]
+      required: [ok, models_ok, management_checked]
       properties:
         ok: { type: boolean }
-        quota_ok: { type: boolean }
-        quota_error: { type: string }
         models_ok: { type: boolean }
         models_error: { type: string }
-        instance: { type: string }
-        tier: { type: string }
-        auth_index: { type: string }
         models:
           type: array
           items: { type: string }
+        management_checked: { type: boolean, description: A management key was given, so the management API was called. }
+        management_ok: { type: boolean, description: The management API listed the credential. }
+        management_error: { type: string }
+        auth_index: { type: string, description: The credential index the management API reported. }
+        health: { $ref: '#/components/schemas/AccountHealth' }
+    AccountHealth:
+      type: object
+      description: |
+        A credential as the CPA management API reported it. `problem` is a confirmed account
+        problem (`sign_in`, `refresh`, `banned`; empty for none); `cooling` means CPA keeps the
+        credential out of rotation for now without one.
+      required: [checked_at, found, disabled, unavailable, requires_sign_in, quota_blocked, problem, cooling]
+      properties:
+        checked_at: { type: string, format: date-time }
+        error: { type: string, description: Why the management API could not be read; the other fields keep their last values. }
+        found: { type: boolean }
+        auth_index: { type: string }
+        status: { type: string }
+        status_message: { type: string }
+        disabled: { type: boolean }
+        unavailable: { type: boolean }
+        next_retry_after: { type: string, format: date-time, nullable: true }
+        requires_sign_in: { type: boolean }
+        refresh_error:
+          type: object
+          nullable: true
+          required: [code, message, http_status]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            http_status: { type: integer }
+        quota_blocked: { type: boolean }
+        problem: { type: string, enum: ['', sign_in, refresh, banned] }
+        cooling: { type: boolean }
+    AccountProbe:
+      type: object
+      required: [id, model, trigger, ok, status_code, error, latency_ms, released, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        model: { type: string }
+        trigger: { type: string, description: 'What asked for it: manual, cpa_cooling, cpa_refusal.' }
+        ok: { type: boolean }
+        status_code: { type: integer }
+        error: { type: string }
+        latency_ms: { type: integer }
+        released: { type: boolean, description: The probe succeeded and the bridge's cooldown was lifted. }
+        skipped: { type: string, description: Why no probe was sent (only in a direct probe response). }
+        created_at: { type: string, format: date-time }
+    AccountProbeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AccountProbe' }
+    ManagementKeyUse:
+      type: object
+      required: [id, method, path, reason, status_code, error, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        method: { type: string }
+        path: { type: string }
+        reason: { type: string }
+        status_code: { type: integer, description: HTTP status; 0 when no answer arrived. }
+        error: { type: string }
+        operator_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+    ManagementKeyUseList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ManagementKeyUse' }
 
     BlockingSubscription:
       type: object
@@ -2867,19 +3115,19 @@ components:
         username: { type: string }
         status: { $ref: '#/components/schemas/SubscriptionStatus' }
         plan_name: { type: string }
-    CpaQuotaEstimate:
+    QuotaEstimate:
       type: object
-      description: A row of cpa-quota's `estimates` table (schema version 1, cpa-quota v0.1.0), unchanged.
-      required: [instance, auth_index, tier, state, basis, k_source,
-                 totals_from, safety_factor, used_5h, used_7d, five_hour_total_usd, weekly_total_usd, remaining_five_hour_usd,
-                 remaining_week_usd, clean_blocks, total_blocks, segments, excluded_segments, ratio, estimated_at, detail]
+      description: An account's local quota estimate.
+      required: [account_id, tier, state, basis, k_source, totals_from, safety_factor, used_5h, used_7d, five_hour_total_usd,
+                 weekly_total_usd, remaining_five_hour_usd, remaining_week_usd, clean_blocks, total_blocks, cold_start_blocks,
+                 segments, excluded_segments, voided_segments, ratio, estimated_at, excluded, detail]
       properties:
-        instance: { type: string }
-        auth_index: { type: string }
+        account_id: { type: string, format: uuid }
         tier: { type: string }
         state: { type: string }
         basis: { type: string }
         k: { type: number, format: double, nullable: true }
+        k_auto: { type: number, format: double, nullable: true, description: The estimated k, also when a manual k overrides it. }
         k_source: { type: string }
         totals_from: { type: string }
         safety_factor: { type: number, format: double }
@@ -2893,15 +3141,61 @@ components:
         remaining_week_usd: { type: number, format: double }
         clean_blocks: { type: integer }
         total_blocks: { type: integer }
+        cold_start_blocks: { type: integer }
         segments: { type: integer }
         excluded_segments: { type: integer }
+        voided_segments: { type: integer, description: Segments voided because a request in them had no computable cost. }
         ratio: { type: number, format: double }
         observed_at: { type: string, format: date-time, nullable: true }
         estimated_at: { type: string, format: date-time }
+        excluded: { $ref: '#/components/schemas/QuotaExcludedCost' }
         detail:
           type: object
-          description: The full quota-endpoint account object as cpa-quota stored it.
+          description: The estimator's full account object (forecasts, model weights; internal shape).
           x-go-type: json.RawMessage
+    QuotaExcludedCost:
+      type: object
+      description: Cost left out of the segments. `unpriced_models` lists models without a price (their segments are voided).
+      required: [usd, requests, unpriced_models, voided_segments]
+      properties:
+        usd:
+          type: object
+          additionalProperties: { type: number, format: double }
+        requests:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+        unpriced_models:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+        voided_segments:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+    QuotaWeights:
+      type: object
+      description: The stored model weight estimate (internal shape of the estimator).
+      required: [stored, weights]
+      properties:
+        stored: { type: boolean, description: False before the estimator stored any. }
+        weights:
+          type: object
+          x-go-type: json.RawMessage
+    QuotaCalibration:
+      type: object
+      description: One calibration run (internal shape of the estimator; `auth_index` is the account id).
+      x-go-type: json.RawMessage
+    QuotaCalibrationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/QuotaCalibration' }
+    QuotaCalibrationStart:
+      type: object
+      required: [item_id, account_id]
+      properties:
+        item_id: { type: string, minLength: 1 }
+        account_id: { type: string, format: uuid }
     KTrendDay:
       type: object
       required: [day, gain_5h, gain_7d, segments, excluded_segments, cost_usd, gain, updated_at]
@@ -2943,29 +3237,6 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/QuotaPoint' }
-    CostCompareRow:
-      type: object
-      required: [bucket, cpa_quota_cost_micro, cpa_quota_requests, bridge_upstream_cost_micro, bridge_requests, diff_micro]
-      properties:
-        bucket: { type: string, format: date-time }
-        cpa_quota_cost_micro: { type: integer, format: int64, description: Σ cost_usd of complete-accounting requests, in micro-USD. }
-        cpa_quota_requests: { type: integer, format: int64, description: Number of complete-accounting requests. }
-        bridge_upstream_cost_micro: { type: integer, format: int64 }
-        bridge_requests: { type: integer, format: int64 }
-        diff_micro: { type: integer, format: int64, description: cpa_quota_cost_micro − bridge_upstream_cost_micro. }
-    CostCompare:
-      type: object
-      required: [bucket, from, to, items, cpa_quota_total_micro, bridge_total_micro, diff_micro]
-      properties:
-        bucket: { type: string, enum: [hour, day] }
-        from: { type: string, format: date-time }
-        to: { type: string, format: date-time }
-        cpa_quota_total_micro: { type: integer, format: int64 }
-        bridge_total_micro: { type: integer, format: int64 }
-        diff_micro: { type: integer, format: int64 }
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/CostCompareRow' }
     AvailabilityHorizon:
       type: object
       required: [horizon, pool_micro, available_micro, limited_by_balance]
@@ -3045,7 +3316,7 @@ components:
         force: { type: number, format: double, minimum: 0 }
     Settings:
       type: object
-      required: [default_user_concurrency, watermark_5h_percent, watermark_penalty, standard_min_headroom_micro, sticky_ttl_seconds, sticky_ttl_1h_seconds, tier_multipliers, model_multipliers, hold_cap_micro, hold_default_max_tokens, max_retries, quota_poll_seconds, stale_after_seconds, models_poll_minutes, price_url, price_refresh_hours, upstream_idle_timeout_seconds, auto_renew_lead_hours, cooldown_5xx_seconds, cooldown_429_default_seconds, public_query_ip_per_minute, public_query_key_per_minute, status_key_per_minute, admin_token_per_minute, stream_backlog_threshold, vapid_subject, vapid_subject_effective, relay_error_locale, safeguard_default_allowance, safeguard_default_reset_cards, safeguard_hash_min_chars]
+      required: [default_user_concurrency, watermark_5h_percent, watermark_penalty, standard_min_headroom_micro, sticky_ttl_seconds, sticky_ttl_1h_seconds, tier_multipliers, model_multipliers, hold_cap_micro, hold_default_max_tokens, max_retries, quota_refresh_seconds, stale_after_seconds, exposed_models, probe_model, probe_interval_seconds, credential_poll_seconds, quota_estimator, models_poll_minutes, price_url, price_refresh_hours, upstream_idle_timeout_seconds, auto_renew_lead_hours, cooldown_5xx_seconds, cooldown_429_default_seconds, public_query_ip_per_minute, public_query_key_per_minute, status_key_per_minute, admin_token_per_minute, stream_backlog_threshold, vapid_subject, vapid_subject_effective, relay_error_locale, safeguard_default_allowance, safeguard_default_reset_cards, safeguard_hash_min_chars]
       properties:
         default_user_concurrency: { type: integer }
         watermark_5h_percent: { type: number, format: double }
@@ -3061,8 +3332,16 @@ components:
         hold_cap_micro: { type: integer, format: int64 }
         hold_default_max_tokens: { type: integer, format: int64 }
         max_retries: { type: integer }
-        quota_poll_seconds: { type: integer }
+        quota_refresh_seconds: { type: integer, minimum: 5, maximum: 3600, description: How often the leader folds new requests into the estimates (default 15). }
         stale_after_seconds: { type: integer }
+        exposed_models:
+          type: array
+          items: { type: string }
+          description: Models offered to users (normalized names); empty = every served model. Accounts may narrow it.
+        probe_model: { type: string, description: 'Model of availability probes (default claude-sonnet-5-5); accounts may override.' }
+        probe_interval_seconds: { type: integer, minimum: 30, maximum: 86400, description: Least time between two automatic probes of an account (default 300). }
+        credential_poll_seconds: { type: integer, minimum: 15, maximum: 3600, description: How often credentials are read from the CPA management API (default 60). }
+        quota_estimator: { $ref: '#/components/schemas/QuotaEstimatorSettings' }
         models_poll_minutes: { type: integer }
         price_url: { type: string }
         price_refresh_hours: { type: integer }
@@ -3081,6 +3360,31 @@ components:
         safeguard_default_allowance: { type: integer, minimum: 1, maximum: 1000, description: Safeguard triggers per user before every key is locked (default 3; a user override wins). Changes apply to every user at once. }
         safeguard_default_reset_cards: { type: integer, minimum: 0, maximum: 1000, description: Reset cards a new user starts with (default 1). }
         safeguard_hash_min_chars: { type: integer, minimum: 0, maximum: 10000, description: Shortest normalized prompt (characters) put on the blocklist (default 16). }
+    QuotaEstimatorSettings:
+      type: object
+      description: |
+        The quota estimator's parameters, subscription tiers and model multipliers (the
+        ported ccbilling settings). A patch replaces the whole object.
+      required: [params, tiers, weights]
+      properties:
+        params:
+          type: object
+          description: 'Estimation parameters (window_percent, safety_factor, cold_start_blocks, ...).'
+          additionalProperties: true
+        tiers:
+          type: array
+          items:
+            type: object
+            required: [id, name, weekly_usd]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              weekly_usd: { type: number, format: double }
+              k: { type: number, format: double, nullable: true }
+        weights:
+          type: object
+          description: 'Model quota multipliers: enabled, items (id, name, models, manual_multiplier), thresholds.'
+          additionalProperties: true
     SettingsPatch:
       type: object
       description: Any subset of Settings.
@@ -3098,8 +3402,16 @@ components:
         hold_cap_micro: { type: integer, format: int64 }
         hold_default_max_tokens: { type: integer, format: int64 }
         max_retries: { type: integer }
-        quota_poll_seconds: { type: integer }
+        quota_refresh_seconds: { type: integer, minimum: 5, maximum: 3600, description: How often the leader folds new requests into the estimates (default 15). }
         stale_after_seconds: { type: integer }
+        exposed_models:
+          type: array
+          items: { type: string }
+          description: Models offered to users (normalized names); empty = every served model. Accounts may narrow it.
+        probe_model: { type: string, description: 'Model of availability probes (default claude-sonnet-5-5); accounts may override.' }
+        probe_interval_seconds: { type: integer, minimum: 30, maximum: 86400, description: Least time between two automatic probes of an account (default 300). }
+        credential_poll_seconds: { type: integer, minimum: 15, maximum: 3600, description: How often credentials are read from the CPA management API (default 60). }
+        quota_estimator: { $ref: '#/components/schemas/QuotaEstimatorSettings' }
         models_poll_minutes: { type: integer }
         price_url: { type: string }
         price_refresh_hours: { type: integer }

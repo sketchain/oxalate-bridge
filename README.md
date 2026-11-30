@@ -1,8 +1,8 @@
 # oxalate-bridge
 
-自建的 Claude API 中转站：用户与 API key、token plan、余额、计费和路由全部由本项目管理，上游是多个 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（CPA）v8 实例。每个 CPA 实例只挂一个 Claude 订阅账号（Pro / Max 5x / Max 20x），额度估算来自 CPA 上的 [cpa-quota](https://github.com/sketchain/cpa-quota) 插件。中转站只服务 Claude Messages 协议，只接受 Claude 订阅的上游账号。
+自建的 Claude API 中转站：用户与 API key、token plan、余额、计费和路由全部由本项目管理，上游是多个 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（CPA）v8 实例。每个 CPA 实例只挂一个 Claude 订阅账号（Pro / Max 5x / Max 20x）。额度估算在中转站本地完成：CPA 透传上游的 `anthropic-ratelimit-unified-*` 响应头，中转站结合自己记录的请求用量估算每个号的 5h / 7d 额度（估算器移植自 [cpa-quota](https://github.com/sketchain/cpa-quota) v0.1.0），CPA 上不再需要 cpa-quota 插件。中转站只服务 Claude Messages 协议，只接受 Claude 订阅的上游账号。
 
-本仓库目前是 v0.6.0（第八轮：safeguard 防护（每人次数、重置卡、锁定与申请解封、触发请求留档、提示词黑名单）、转发错误文案语言、对齐 cpa-quota v0.1.0 并在 CI 里防漂移）。第七轮（v0.5.0）加了管理 API token、PWA（可安装、离线页、新版本提示）和 Web 推送通知。第五、六轮（v0.4.x）补齐了完整中转站常用的功能——API key 的额度 / 滑动窗口 / 过期 / 模型与 IP 白名单、免登录的凭 key 查询页、Claude Code 状态栏接口、按 key 用量、兑换码、公告和模型价格页。只装了 Docker 也能用一条命令跑起完整演示（见「只用 Docker 体验」）。界面截图见 [docs/screenshots](docs/screenshots)（例如 [管理 API Token](docs/screenshots/admin-tokens-light.png)、[通知设置](docs/screenshots/user-notifications-light.png)、[离线页](docs/screenshots/offline-mobile.png)、[iOS 安装引导](docs/screenshots/ios-install-banner-mobile.png)、[查询页](docs/screenshots/query-light.png)）。待办见 [docs/TODO.md](docs/TODO.md)。
+本仓库目前是 v0.7.0（第九轮：额度估算搬进中转站、响应头白名单、可选的 CPA 管理密钥与账号问题判定、冷却账号探测、可配置的对外模型）。第八轮（v0.6.0）加了 safeguard 防护（每人次数、重置卡、锁定与申请解封、触发请求留档、提示词黑名单）和转发错误文案语言。第七轮（v0.5.0）加了管理 API token、PWA（可安装、离线页、新版本提示）和 Web 推送通知。第五、六轮（v0.4.x）补齐了完整中转站常用的功能——API key 的额度 / 滑动窗口 / 过期 / 模型与 IP 白名单、免登录的凭 key 查询页、Claude Code 状态栏接口、按 key 用量、兑换码、公告和模型价格页。只装了 Docker 也能用一条命令跑起完整演示（见「只用 Docker 体验」）。界面截图见 [docs/screenshots](docs/screenshots)（例如 [管理 API Token](docs/screenshots/admin-tokens-light.png)、[通知设置](docs/screenshots/user-notifications-light.png)、[离线页](docs/screenshots/offline-mobile.png)、[iOS 安装引导](docs/screenshots/ios-install-banner-mobile.png)、[查询页](docs/screenshots/query-light.png)）。待办见 [docs/TODO.md](docs/TODO.md)。
 
 ## 仓库结构
 
@@ -19,15 +19,17 @@ backend/                 Go 后端（单二进制）
   internal/store         PG 事务、只增不改的 ledger、outbox
   internal/jobs          leader 选举与后台任务
   internal/notify        Web 推送：VAPID、通知偏好、状态变化检测、去重与发送队列
-  internal/pricing       从 cpa-quota 复制的计价包（口径完全一致）
-  internal/cpaquota      只读查询 cpa-quota 的表（schema.sql 只是给 sqlc 用的表结构参考，不是迁移）
+  internal/pricing       计价包（最初复制自 cpa-quota，口径一致）
+  internal/quota         本地额度估算：ccbilling 估算器（移植自 cpa-quota v0.1.0）、unified 响应头解析、advisory lock 单写者
+  internal/health        CPA 管理 API：凭证健康、账号问题判定、冷却账号探测
+  internal/cpa           CPA 客户端（/v1/models、管理 API）与路由快照结构
   internal/sessionid     会话标识提取（移植自 CPA ExtractSessionInfo）
   internal/db            goose 迁移（嵌入）、sqlc 查询与生成代码、分区维护
   internal/webui         go:embed 前端产物（dist/ 由 web/ 构建写入，仓库里只有 .gitkeep；未构建时返回 placeholder/index.html）
   internal/fakecpa       假 CPA（测试用，也被 cmd/fakecpa 用来本地开发）
   internal/demo          `bridge seed-demo` 演示数据
   internal/e2e           集成与端到端测试
-  cmd/fakecpa            可单独运行的假 CPA（多个实例，会上报额度响应头、返回带 usage 的 SSE）
+  cmd/fakecpa            可单独运行的假 CPA（多个实例，响应带 unified 额度头和 usage，提供管理 API）
 web/                     前端面板：React 19 + Vite + TypeScript（strict）+ TanStack Router/Query/Table/Virtual，
                          shadcn/ui（源码在 src/components/ui，已按「试剂标签」规范改造）+ Tailwind 4，
                          react-hook-form + zod，Recharts，i18next（zh-CN 默认、en）
@@ -39,25 +41,25 @@ scripts/e2e.sh           构建 → fakecpa → seed-demo → bridge → Playwri
 scripts/gen-logo.py      由 IBM Plex Mono 生成 C₂O₄²⁻ logo 的路径、favicon 与 PWA 图标（开发用，产物已提交）
 docker-compose.demo.yml  只用 Docker 的演示环境（postgres、redis、fakecpa、seed、bridge）
 docs/screenshots         登录页与用户侧、管理侧主要页面的浅色 / 深色 / 手机截图
-docs/TODO.md             待办（Scriptable 小组件、转发错误文案语言、真实 CPA 联调、正式部署）
+docs/TODO.md             待办（Scriptable 小组件、真实 CPA 联调、正式部署）
 ```
 
 ## 工作方式
 
 ### 请求主链路（/v1/messages、/v1/messages/count_tokens、GET /v1/models）
 
-只服务 Claude Messages 协议。`/v1` 下的其他路径（包括 v0.1 的 `/v1/responses`、`/v1/chat/completions`）返回 Anthropic 格式的 404（`not_found_error`）。对客户端不做任何校验：任何客户端发到 `/v1/messages` 的请求都接受并原样透传，客户端区分由 CPA 侧插件处理。`GET /v1/models` 返回所有启用且未处于 error 的账号可用模型的并集。
+只服务 Claude Messages 协议。`/v1` 下的其他路径（包括 v0.1 的 `/v1/responses`、`/v1/chat/completions`）返回 Anthropic 格式的 404（`not_found_error`）。对客户端不做任何校验：任何客户端发到 `/v1/messages` 的请求都接受并原样透传，客户端区分由 CPA 侧插件处理。`GET /v1/models` 返回对外模型（公式见「对外模型」）。
 
 1. 鉴权：`Authorization: Bearer` 或 `X-Api-Key`。进程内 L1（10 秒）→ Redis L2（10 分钟）→ PG；key / 用户改动写 outbox，由投递器删除 L2 并 pub/sub 通知所有副本清 L1。
 2. 请求体只读一次并原样保留；用 gjson 取 `model`、`stream`、`max_tokens`、`cache_control` 的 1h ttl。
 3. 会话标识按 CPA `ExtractSessionInfo` 的优先级提取（移植，未直接 import：直接依赖会让二进制增加约 15 MB），取不到用 key id；只存哈希。
-4. key 级别检查（不往下一档切）：过期 → 403 `key_expired`；来源 IP 不在白名单 → 403 `ip_not_allowed`；模型不在白名单 → 403 `model_not_allowed`；总额度用完 → 429 `key_quota_exhausted`；滑动窗口用完 → 429 `key_window_exhausted`（`error.window` 与预计恢复时间 `error.recovers_at`）。错误体是 Anthropic 原生格式，`error.code` 同时写进请求日志的 `error_type`；`error.message` 的语言由运行时参数 `relay_error_locale` 决定（`zh-CN` / `en`，默认中文），code、type 和状态码不随语言变化。见下文「API key 限制」。
+4. key 级别检查（不往下一档切）：过期 → 403 `key_expired`；来源 IP 不在白名单 → 403 `ip_not_allowed`；模型不在白名单 → 403 `model_not_allowed`；模型不在全局对外列表 → 404 `model_not_exposed`；总额度用完 → 429 `key_quota_exhausted`；滑动窗口用完 → 429 `key_window_exhausted`（`error.window` 与预计恢复时间 `error.recovers_at`）。错误体是 Anthropic 原生格式，`error.code` 同时写进请求日志的 `error_type`；`error.message` 的语言由运行时参数 `relay_error_locale` 决定（`zh-CN` / `en`，默认中文），code、type 和状态码不随语言变化。见下文「API key 限制」。
 5. 用户与 key 两个维度的并发（Redis 租约，带过期，进程崩溃自动回收）和 RPM（60 秒滑动窗口），超限 429。
 6. safeguard 检查（选档之前，不占并发、不预扣）：用户次数已用完 → 403 `safeguard_locked`；最后一条用户消息在全站黑名单里 → 400 `safeguard_prompt_blocked`。见下文「Safeguard 防护」。
 7. 按 key 的 `tiers` 顺序逐档尝试 plan → standard → force（顺序由 key 决定）。只有「这一档不放行」才切下一档，上游报错不切档；全部不放行时 429，`error.rejections` 逐档列出原因。
 8. 预扣（Lua 原子操作）：估算 = 请求体字节 / 3 按输入价 + min(max_tokens, 4096) 按输出价，乘档位与模型倍率，再与 `hold_cap`、可用额、key 剩余额度和各窗口剩余额度取小（同一个脚本里原子完成）。剩余 > 0 才放行，最后一笔允许超出。
-9. 原样转发给 CPA，绝不改写请求体；响应（含 SSE）逐块原样回给客户端，同时读取 usage。
-10. 还没向客户端写出任何字节前：429 → 冷却到 Retry-After / 已用尽窗口的 reset_at / 60 秒；401/403 → 账号置 error；5xx / 网络错误 → 冷却 30 秒；然后同档换号重试（最多 `max_retries` 次，plan 档不换号）。上游以错误形式返回的 safeguard 拒绝不重试、原样透传、不计费，并记 safeguard 事件（识别规则见「Safeguard 防护」）。
+9. 原样转发给 CPA，绝不改写请求体；响应体（含 SSE）逐块原样回给客户端，同时读取 usage 和 unified 额度头。响应头只回白名单里的几个（见「响应头白名单」）。
+10. 还没向客户端写出任何字节前：429 → 冷却到 Retry-After / 已用尽窗口的 reset_at / 60 秒；401/403 → 冷却 30 秒，并在后台交给账号问题判定（单次错误不会把账号置 error，见「账号问题判定」）；5xx / 网络错误 → 冷却 30 秒；CPA 自己的拒绝（`auth_unavailable`、`model_cooldown`）还会触发探测；然后同档换号重试（已失败的账号不再参与这次请求的重试）（最多 `max_retries` 次，plan 档不换号）。上游以错误形式返回的 safeguard 拒绝不重试、原样透传、不计费，并记 safeguard 事件（识别规则见「Safeguard 防护」）。
 11. 结算（Lua 原子操作）：退回钱包与 key 的预扣、计入待落库额、把 billed 累加到 key 的两套用量和分钟桶、累加账号分钟桶、续期粘性映射，并把完整结算记录 XADD 到 Redis Stream。
 
 ### 实时钱包（余额与 plan 本期额度）
@@ -239,14 +241,16 @@ Stream 消费者（consumer group，多副本可同时消费）每批一个 PG �
 
 ### 计价
 
-与 cpa-quota 的 `internal/pricing` 完全一致（直接复制该包）：输入 = model_ratio × 2（USD/百万 token），输出 = 输入 × completion_ratio，缓存读 = 输入 × cache_ratio，缓存写 = 输入 × create_cache_ratio，缺失比率按 1；模型名忽略大小写、`(high)` 选项、`/` 前的命名空间和 `-high`/`-low` 后缀；表里没有的模型成本为 0、标记 unpriced。token 按 Claude 口径拆分（输入、缓存读写分列，输出含推理）。
+沿用 cpa-quota 的计价口径（`internal/pricing`）：输入 = model_ratio × 2（USD/百万 token），输出 = 输入 × completion_ratio，缓存读 = 输入 × cache_ratio，缓存写 = 输入 × create_cache_ratio，缺失比率按 1；模型名忽略大小写、`(high)` 选项、`/` 前的命名空间和 `-high`/`-low` 后缀；表里没有的模型成本为 0、标记 unpriced。token 按 Claude 口径拆分（输入、缓存读写分列，输出含推理）。
 
 每个请求记 `upstream_cost`（按 toll 计算）和 `billed` = upstream_cost × 档位倍率 × 模型倍率。金额一律为 int64 micro-USD。
 
 ### 上游账号
 
-- 只有 Claude 账号：cpa-quota v0.1.0 只服务 Claude，`/quota` 不再返回订阅类型和 provider，账号表也不存这两项；plan 的 `subscription` 仍只能是 `claude`（`unsupported_subscription`）。
-- **每个 CPA 一个号**：每个 CPA 都必须在 cpa-quota 的配置里写上 `auth_indexes`，让 `/quota` 列出这个号；没配时 `/quota` 不列账号，导入和测试失败，报「quota response lists no account」。
+- 只有 Claude 账号：plan 的 `subscription` 只能是 `claude`（`unsupported_subscription`）。
+- **每个 CPA 一个号**。导入和「测试」时 CPA 的 `/v1/models` 必须成功；填了管理密钥时，管理 API 还必须恰好列出一个 Claude 凭证（或 `auth_index` 指定的那个），否则 422 `upstream_validation_failed`。
+- 账号字段：档位 `tier`（`quota_estimator.tiers` 里的 id，决定估算的默认 k 和总额）、`auth_index`（可选，空 = 这个 CPA 唯一的 Claude 凭证）、手动 k（填了就覆盖估算的 k）、管理密钥（可选，见下文）、对外模型、探测模型与探测间隔（空 = 用全局值）、5h 水位线、并发上限、备注。
+- 新导入的账号在下一次估算刷新（`quota_refresh_seconds`）之前没有快照，期间可以路由但额度按未知处理。
 - 删除保护：账号上还绑定着 `active` 或 `pending_assignment` 的订阅时不能删除，返回 409 `account_has_subscriptions`，`error.subscriptions` 列出这些订阅（id、用户、状态、plan 名）；先换绑或取消。停用不受影响。删除与绑定订阅在同一账号行上加锁互斥，不会漏掉并发绑定。
 
 ### 面板会话
@@ -257,18 +261,80 @@ Stream 消费者（consumer group，多副本可同时消费）每批一个 PG �
 - 管理员重置密码、停用、修改角色（以及删除用户）：删除该用户的全部会话（管理员给自己重置密码时保留当前会话）。
 - 失效是对共享 Redis 的直接删除，多副本立即生效；中间件每次请求还会重新读取用户状态。
 
-### cpa-quota 数据（管理员只读）
+### CPA 配置要求
 
-账号表里的 `instance`、`auth_index`（来自 `/quota`）定位 `BRIDGE_CPA_QUOTA_SCHEMA` 中 cpa-quota 的数据（表结构以 cpa-quota v0.1.0 为准，schema version 1；对应的提交记在 `backend/internal/cpaquota/UPSTREAM`）：
+每个 CPA 的 `config.yaml`：
 
-- `GET /api/v1/admin/accounts/{id}/estimate`：`estimates` 表对应行，`detail` 原样返回。
-- `GET /api/v1/admin/accounts/{id}/k-trend?days=N`：`k_trend_daily`（默认 30 天，最大 365）。
-- `GET /api/v1/admin/accounts/{id}/quota-series?window=5h|7d&from=&to=`：`quota_report_windows` 中 `limit_key='unified'` 的 `used_percent` 时间序列（含 `reset_at`），超过 2000 点时切成 2000 个等宽时间桶、每桶取最后一个值。
-- `GET /api/v1/admin/accounts/{id}/cost-compare?from=&to=&bucket=hour|day`：同一 UTC 时间桶内 cpa-quota `requests.cost_usd`（只算 `accounting='complete'`，按请求开始时间）与本项目 `usage_hourly.upstream_cost_micro` 并排，用来核对两边成本。
+```yaml
+passthrough-headers: true   # 必须：把上游响应头（含 anthropic-ratelimit-unified-*）透传给中转站，额度估算靠它
+routing:
+  retry:
+    request-retry: 0        # 必须：CPA 不在同一个号上自己重试，由中转站决定是否换号；否则中间几次尝试的额度头会丢
+management:
+  secret-key: "<随机长字符串>"  # 可选：管理密钥，填到中转站账号的「管理密钥」；为空时管理 API 关闭
+  allow-remote: true        # 用管理密钥时必须：中转站和 CPA 不在同一网络命名空间（例如两个容器）
+```
 
-查询都在只读事务里执行（`search_path` 指向 cpa-quota 的 schema，语句超时 3 秒）；schema 或表不存在、或超时时返回 503 `cpa_quota_unavailable`。cpa-quota 的表不在本项目的迁移里。
+管理 API 和业务接口在同一个端口上，而管理密钥没有权限分级（拿到就能下载凭证文件），所以 **CPA 端口只在内网开放**，不要暴露到公网；中转站是唯一对外的入口。
 
-防漂移：CI 的 Test 任务按 `UPSTREAM` 里的提交拉取 cpa-quota，用它自己的迁移代码建一个 schema；`TestUpstreamSchemaDrift` 把 `queries/cpaquota.sql` 的每条查询分别对 `internal/cpaquota/schema.sql` 和这个真实 schema 做 prepare，再比较两边的列、索引和 schema_version，有差异就失败并列出「只在上游 / 只在 schema.sql」。升级 cpa-quota 时改 `UPSTREAM`，按报错更新 `schema.sql` 和查询。本地没设 `BRIDGE_TEST_CPA_QUOTA_SCHEMA` 时只检查查询能否对 `schema.sql` prepare。
+### 响应头白名单
+
+上游响应头只把下面几个回给客户端，其余一律丢弃（`anthropic-ratelimit-*` 是上游账号的额度，`anthropic-organization-id` 是它的组织，`x-cpa*`、`via` 之类是我们的基础设施）：
+
+`Content-Type`、`Content-Encoding`、`Cache-Control`、`Retry-After`、`X-Should-Retry`、`Request-Id`。hop-by-hop 头和 `Content-Length` 由服务器自己处理。测试覆盖强制档、普通档和流式三种响应。
+
+### 本地额度估算
+
+- 每个成功经过中转站的响应都把 unified 额度头（`anthropic-ratelimit-unified-5h-*`、`-7d-*` 的 utilization 和 reset）按账号记下来，和请求日志里的上游成本一起喂给估算器（cpa-quota v0.1.0 的 ccbilling，移植进 `internal/quota/ccbilling`）。
+- 估算口径照搬插件：成本分段时含没有价格的模型的段整段作废（诊断里列出这些模型），缺缓存读比率时按输入价计；k 值、5h / 7d 总额与剩余、冷启动、校准都和插件一致。
+- 写估算表只有一个写者：每次写都拿 PG advisory lock，其他副本发现状态代数变了就重新加载，所以多副本安全。leader 每 `quota_refresh_seconds`（默认 15 秒）刷新一次，结果写成每个账号的路由快照（Redis）。
+- 估算参数、档位和模型权重在运行时参数 `quota_estimator` 里（面板「系统设置 → 额度估算」可直接编辑 JSON）；每个账号的档位和手动 k 在账号上。
+
+管理员接口：
+
+- `GET /api/v1/admin/accounts/{id}/estimate`：账号当前估算（含被排除的成本、无价格模型、作废的段）。
+- `GET /api/v1/admin/accounts/{id}/k-trend?days=N`：每日 k 值（默认 30 天，最大 365）。
+- `GET /api/v1/admin/accounts/{id}/quota-series?window=5h|7d&from=&to=`：unified 头里 `used_percent` 的时间序列（含 `reset_at`），超过 2000 点按时间桶降采样。
+- `POST /api/v1/admin/quota/rebuild`：丢掉分段和 k 证据，从保留的历史重建。
+- `GET /api/v1/admin/quota/weights`：模型权重（校准结果）。
+- `GET|POST /api/v1/admin/quota/calibrations`、`POST …/{id}/stop`、`DELETE …/{id}`：模型校准。
+- 价格表沿用 `GET /api/v1/admin/prices`。
+
+用户侧只看到可用额度（见下文），看不到 k、估算和任何账号信息。
+
+### CPA 管理密钥与账号健康
+
+- 每个账号可以选填 CPA 管理密钥（`management.secret-key`），和业务 key 一样用 `BRIDGE_SECRET_KEY` 加密存储，接口从不返回（只返回 `has_management_key`）。保存时传空字符串即删除。
+- 每次使用都记审计（`management_key_uses`，保留 30 天，账号详情可查）：读取凭证、校验、401/403 判定、重置冷却等。
+- leader 每 `credential_poll_seconds`（默认 60 秒）读一次有管理密钥的账号的 `GET /v8/management/credentials`，按下面的规则标记或解除账号问题，确认的问题推送 `account_credential` 给管理员（新事件，默认开）。
+- 没有管理密钥的账号照常工作，只是账号问题的判定退回到「连续两次 401/403」。
+
+### 账号问题判定
+
+完整规则写在 `backend/internal/health/health.go` 的包注释里：
+
+1. **确定是账号问题**（账号置 error、不再在它上面重试、推送管理员）：
+   - a. 管理 API 报 `requires_sign_in`，或 `refresh_error` 且状态为 `error`；
+   - b. 管理 API 报 `disabled` 且 `status_message` 为 `tos_violation`（上游封号）；
+   - c. 上游 401/403 并经管理 API 确认（满足 a 或 b，或凭证不可用且有刷新错误）；没有管理密钥时，10 分钟内同一账号两次 401/403。
+2. **单独出现时不算账号问题**：429、5xx、529、超时、400，以及 CPA 自己的拒绝（`auth_unavailable`、`model_cooldown`）。这些只让账号冷却一会儿。
+3. **探测**：CPA 冷却或挡住了账号、而中转站的估算显示还有余量、凭证也没有登录或刷新问题时，用探测模型发一个请求确认（见下文）。
+4. 运维在 CPA 里手动停用的凭证永远不会被中转站放开。
+
+由凭证检查标记的 error（原因以 `credential: ` 开头）在之后某次检查正常时自动解除；由两次 401/403 标记的不会自动解除，修好后在面板保存一次账号即可。
+
+### 探测
+
+- 触发：请求被 CPA 以冷却为由拒绝时（`cpa_refusal`），或后台每 30 秒检查到「CPA 冷却中、估算还有余量」的账号时；面板账号详情也能手动探测。只对有管理密钥的账号自动探测，每个账号每 `probe_interval_seconds`（默认 300 秒，账号可覆盖）最多一次。
+- 做法：先用管理 API 重置 CPA 对这个凭证的冷却（冷却中的凭证 CPA 根本不会去试），再用业务 key 向 CPA 发一个 `max_tokens: 1` 的探测请求，模型是 `probe_model`（默认 `claude-sonnet-5-5`，账号可覆盖）。成功就解除中转站自己的冷却；失败则由 CPA 根据上游错误重新冷却。
+- 每次探测记在 `account_probes`（触发原因、结果、是否放开，保留 30 天），账号详情可查。已确认有登录问题的凭证不探测。
+
+### 对外模型
+
+- 全局对外列表 `exposed_models`（空 = 所有上游提供的模型）。账号可以有自己的列表（null = 继承全局），但账号列表只能收窄、不能突破全局列表。
+- `GET /v1/models` = 全局对外列表 ∩ ⋃<sub>可用账号</sub>（账号对外列表 ∩ 账号实际提供的模型）∩ key 的模型白名单。「可用账号」= 启用且不在 error。
+- `/v1/messages`：模型不在全局列表 → 404 `model_not_exposed`；只会路由到账号对外列表包含、且实际提供这个模型的账号；key 的模型白名单照旧 403 `model_not_allowed`。
+- 面板的模型价格页、key 的模型白名单选择只列对外模型。
 
 ### 用户可用额度（`GET /api/v1/me/availability`）
 
@@ -282,7 +348,7 @@ Stream 消费者（consumer group，多副本可同时消费）每批一个 PG �
 - 1h、5h、24h、7d 各自求和，乘档位倍率换成用户价格，再与用户可用余额取小（余额更小时 `limited_by_balance: true`），同时返回池子换算值和余额。
 - 每份 active 订阅：本期起止、额度、已用、剩余（billed），绑定账号的状态（normal / stale / cooldown / error），`five_hour` = min(本期剩余, r5 × plan 倍率)，`period` = min(本期剩余, min(C5, C7)(到本期结束，若订阅更早到期则到到期时间) × plan 倍率)。`pending_assignment` 只返回状态。
 
-和用户无关的部分由 leader 在每次拉取 /quota 之后重算并写入 Redis（10 分钟过期）；接口只读缓存再结合调用者的余额、倍率和订阅现算，缓存缺失时现算一次并写回。
+和用户无关的部分由 leader 在每次刷新估算之后重算并写入 Redis（10 分钟过期）；接口只读缓存再结合调用者的余额、倍率和订阅现算，缓存缺失时现算一次并写回。
 
 ## 配置
 
@@ -292,9 +358,8 @@ Stream 消费者（consumer group，多副本可同时消费）每批一个 PG �
 | --- | --- | --- |
 | `BRIDGE_LISTEN` | `:8080` | 对外监听地址（/v1、/api/v1、面板） |
 | `BRIDGE_METRICS_LISTEN` | `127.0.0.1:9090` | Prometheus `/metrics` 单独监听，默认不对外 |
-| `BRIDGE_DATABASE_URL` | 必填 | PostgreSQL 连接串（与 cpa-quota 共用同一个库） |
+| `BRIDGE_DATABASE_URL` | 必填 | PostgreSQL 连接串 |
 | `BRIDGE_SCHEMA` | `bridge` | 本项目的表所在 schema，启动时自动创建并迁移 |
-| `BRIDGE_CPA_QUOTA_SCHEMA` | `cpa_quota` | cpa-quota 插件的 schema（管理员账号详情接口只读访问） |
 | `BRIDGE_REDIS_URL` | 必填 | Redis 连接串（单实例，不支持 Cluster） |
 | `BRIDGE_SECRET_KEY` | 必填 | 32 字节 base64，用于 AES-GCM 加密密钥字段与签名（`openssl rand -base64 32`） |
 | `BRIDGE_TRUSTED_PROXIES` | 空 | 可信反代（IP / CIDR，逗号分隔），只信任它们的 `X-Forwarded-For` |
@@ -317,8 +382,13 @@ Stream 消费者（consumer group，多副本可同时消费）每批一个 PG �
 | `hold_cap_micro` | 1000000 | 单次预扣上限（1 USD） |
 | `hold_default_max_tokens` | 4096 | 估算输出 token 的上限 / 缺省值 |
 | `max_retries` | 2 | 同档换号重试次数 |
-| `quota_poll_seconds` | 30 | 拉取 /quota 的间隔 |
-| `stale_after_seconds` | 180 | 连续失败超过它标记 stale |
+| `quota_refresh_seconds` | 15 | 刷新本地额度估算和路由快照的间隔 |
+| `stale_after_seconds` | 180 | 快照超过这么久没刷新就标记 stale |
+| `credential_poll_seconds` | 60 | 读取有管理密钥的账号凭证健康的间隔 |
+| `probe_interval_seconds` | 300 | 同一账号两次自动探测的最短间隔（账号可覆盖） |
+| `probe_model` | `claude-sonnet-5-5` | 探测用的模型（账号可覆盖） |
+| `exposed_models` | `[]` | 全局对外模型，空 = 全部（账号可收窄） |
+| `quota_estimator` | 插件默认值 | 估算器参数、档位（tiers）和模型权重 |
 | `models_poll_minutes` | 10 | 拉取 /v1/models 的间隔 |
 | `price_url` / `price_refresh_hours` | toll / 24 | 倍率表地址与刷新间隔 |
 | `upstream_idle_timeout_seconds` | 300 | 上游空闲超时（无总超时） |
@@ -395,7 +465,7 @@ Vite 把 `/api` 和 `/v1` 代理到 `127.0.0.1:8080` 的后端，前端改动热
 
 演示数据（`bridge seed-demo -fakecpa http://127.0.0.1:18400`）：4 个指向 fakecpa 的账号（正常、降权中、5h 已满、几分钟后变成数据过期）、
 3 个 plan、alice 的一份有效订阅和一份待分配订阅、bob 的管理员开通订阅、若干 key、真实经过中转的请求和 13 天历史用量、safeguard 触发（bob 用完 3 次并有一个待处理的解封申请，alice 触发过 1 次）；
-库里没有 cpa-quota schema 时还会建一个演示用的（估算、k 趋势、5h / 7d 曲线、成本对比）。已有数据时不做任何事。
+fakecpa 的每个响应都带真实形状的 unified 额度头，4 个账号各有管理密钥（fakecpa 提供管理 API）。演示历史里的请求间隔比估算器 5 分钟的分块间隔长，凑不够冷启动需要的块数，所以演示里的估算一直处于冷启动阶段。已有数据时不做任何事。
 
 ### 其他命令
 
@@ -420,7 +490,7 @@ BRIDGE_TEST_REDIS_URL='redis://127.0.0.1:6379/0' \
 go test -race -count=1 ./...
 ```
 
-集成与端到端测试读取这两个变量，每个测试使用独立 schema（及对应的 Redis key 前缀）并在结束时清理；未设置时跳过。端到端测试用 Go 写的假 CPA（`internal/fakecpa`，一个 Claude 订阅账号）提供 /quota、/v1/models 以及带 usage 的 Claude Messages（流式与非流式）、count_tokens、refusal、429、5xx。cpa-quota 接口的测试在临时 schema 里按 `internal/cpaquota/schema.sql` 建表。
+集成与端到端测试读取这两个变量，每个测试使用独立 schema（及对应的 Redis key 前缀）并在结束时清理；未设置时跳过。端到端测试用 Go 写的假 CPA（`internal/fakecpa`，一个 Claude 订阅账号）提供 /v1/models、管理 API（`/v8/management/credentials`、重置冷却）以及带 usage 和 unified 额度头的 Claude Messages（流式与非流式）、count_tokens、refusal、429、5xx 和 CPA 自己的冷却拒绝。
 
 修改 `api/openapi.yaml` 或 `backend/internal/db/queries` 后必须重新生成并提交（含 `web/src/api/schema.d.ts`），CI 会检查生成结果与提交是否一致；新增页面后 `pnpm build` 会更新 `web/src/routeTree.gen.ts`，同样要提交。
 
@@ -435,9 +505,10 @@ go test -race -count=1 ./...
 
 - Redis 只支持单实例（Lua 脚本会访问以参数传入的 key，Cluster 下不成立）。
 - 可用额度是预估：5h 窗口假设重置后立即开始下一个（上限），池子和账号容量是 leader 上次刷新时的值。
-- cost-compare 两边按请求开始时间分桶；CPA 实例上不经过中转站的请求只出现在 cpa-quota 一侧。
+- 额度估算只看得到经过中转站的请求：同一个号上不经过中转站的用量只体现在 unified 头的 utilization 里，不进成本分段。
+- 探测请求的花费不进 `request_logs`，也不算进任何用户的账单（记在 `account_probes`）。
 - 推送的状态检测由 leader 每 30 秒做一次，事件最多延迟一个周期；`key_exhausted` 在 key 被拒时触发，同一个 key 的同一原因到窗口预计恢复（总额度为 24 小时）之前不再重复。
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。`backend/internal/pricing` 复制自 sketchain/cpa-quota（MIT，同一作者）；`backend/internal/sessionid` 按 CLIProxyAPI（MIT）的会话提取逻辑移植。
+MIT，见 [LICENSE](LICENSE)。`backend/internal/pricing` 与 `backend/internal/quota/ccbilling` 复制自 sketchain/cpa-quota（MIT，同一作者）；`backend/internal/sessionid` 按 CLIProxyAPI（MIT）的会话提取逻辑移植。

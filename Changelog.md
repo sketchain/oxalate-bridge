@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.7.0
+
+### 额度估算搬进中转站
+
+- CPA 上不再需要 cpa-quota 插件。CPA 打开 `passthrough-headers: true` 后，中转站从每个响应的 `anthropic-ratelimit-unified-5h-*` / `-7d-*` 头按账号记录 utilization 和重置时间（`quota_reports`、`quota_report_windows`），和自己的请求日志一起喂给估算器。
+- 估算器是 cpa-quota v0.1.0（`3f2b333`）的 ccbilling，移植进 `internal/quota/ccbilling`，数据存在本项目的 schema（`quota_*` 表）。口径照旧：含无价格模型的成本段整段作废并在诊断里列出这些模型，缺缓存读比率时按输入价计。
+- 单写者：每次写估算表都拿 PG advisory lock，其他副本按状态代数发现别人写过就重新加载，多副本安全。leader 每 `quota_refresh_seconds`（新参数，默认 15 秒）刷新一次并写出路由快照，替代原来的 `quota_poll_seconds` 轮询 `/quota`。
+- 新运行时参数 `quota_estimator`（参数、档位、模型权重）；账号新增档位 `tier`、手动 k `manual_k`，`auth_index` 改成可选的 CPA 凭证索引。
+- 管理员接口：`estimate`、`k-trend`、`quota-series` 改读本地数据；新增 `POST /admin/quota/rebuild`、`GET /admin/quota/weights`、`GET|POST /admin/quota/calibrations`、`POST /admin/quota/calibrations/{id}/stop`、`DELETE /admin/quota/calibrations/{id}`。用户可用额度逻辑不变，只是改用本地数据。
+- 删除：读取 `cpa_quota` schema 的全部代码（`internal/cpaquota`、防漂移测试和 CI 里拉取 cpa-quota 的步骤）、`/quota` 轮询、账号的 quota token 和 `instance` 字段、`cost-compare` 接口、错误码 `cpa_quota_unavailable`、环境变量 `BRIDGE_CPA_QUOTA_SCHEMA`。safeguard 不受影响。
+
+### 响应头白名单
+
+- 上游响应头只把 `Content-Type`、`Content-Encoding`、`Cache-Control`、`Retry-After`、`X-Should-Retry`、`Request-Id` 回给客户端，其余全部丢弃。测试保证额度头、`anthropic-organization-id` 和 CPA / 代理头在强制档、普通档、流式三种响应上都不会漏给客户端。
+
+### CPA 管理密钥与账号问题判定
+
+- 账号可选填 CPA 管理密钥（`management.secret-key`），和业务 key 一样加密存储、从不返回；每次使用记审计（`management_key_uses`，保留 30 天）。导入和测试时有管理密钥就同时校验管理 API。
+- leader 每 `credential_poll_seconds`（默认 60 秒）读取 `/v8/management/credentials`，确认的凭证问题把账号置 error 并推送新事件 `account_credential`；凭证恢复后自动解除。
+- 单次错误不再判定账号问题：401/403 只冷却并在后台交给判定，由管理 API 确认，或在没有管理密钥时 10 分钟内第二次 401/403 才置 error。429、5xx、529、超时、400 和 CPA 自己的拒绝从不单独算账号问题。完整规则见 README「账号问题判定」和 `internal/health` 包注释。
+- 新接口：`POST /admin/accounts/{id}/credential-check`、`GET /admin/accounts/{id}/management-uses`；新错误码 `no_management_key`。
+
+### 冷却账号探测
+
+- CPA 冷却或挡住了账号、而中转站估算还有余量、凭证也正常时，先用管理 API 重置 CPA 的冷却，再用业务 key 发一个 `max_tokens: 1` 的探测请求；成功就解除冷却。每个账号每 `probe_interval_seconds`（默认 300 秒）最多自动探测一次，模型是 `probe_model`（默认 `claude-sonnet-5-5`），两者账号都可覆盖。
+- 探测记在 `account_probes`（保留 30 天）；新接口 `POST /admin/accounts/{id}/probe`、`GET /admin/accounts/{id}/probes`。
+
+### 对外模型
+
+- 新运行时参数 `exposed_models`（空 = 全部），账号可以有自己的列表（只能收窄）。`GET /v1/models` = 全局列表 ∩ ⋃可用账号（账号列表 ∩ 账号提供的模型）∩ key 白名单；`/v1/messages` 请求不在全局列表的模型返回 404 `model_not_exposed`，只路由到账号列表包含该模型的账号。模型价格页和 key 的模型选择只列对外模型。
+
+### CPA 配置要求
+
+- `passthrough-headers: true`、`routing.retry.request-retry: 0`；用管理密钥时 `management.secret-key` 和 `management.allow-remote: true`，CPA 端口只在内网开放。见 README「CPA 配置要求」。
+
+### 前端
+
+- 导入和账号详情：档位、auth_index、手动 k、管理密钥、对外模型、探测模型和间隔；账号详情新增「健康」分组（凭证状态、立即检查、立即探测、探测记录、管理密钥使用记录），估算分组显示被排除的成本、无价格模型和作废的段；去掉成本对比图。
+- 系统设置新增「对外模型」和「额度估算」分组（估算参数 JSON、重建、模型权重、校准）。
+
+### 演示与测试
+
+- fakecpa 的每个响应都带真实形状的 unified 头，并提供管理 API（凭证列表、重置冷却）和 CPA 冷却拒绝；演示账号都配了管理密钥。演示历史较稀疏，估算停在冷启动阶段。
+
+### 升级
+
+- 迁移 `00007` 删除账号的 `quota_token_enc`、`instance` 列，没有档位的账号设为 `max20x`。上线前不考虑兼容，CPA 需要按上面的配置要求改好再升级。
+
 ## v0.6.0
 
 ### Safeguard 防护

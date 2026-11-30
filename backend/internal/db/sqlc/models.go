@@ -12,24 +12,40 @@ import (
 )
 
 type Account struct {
-	ID                 uuid.UUID
-	Name               string
-	BaseUrl            string
-	CpaKeyEnc          []byte
-	QuotaTokenEnc      []byte
-	Enabled            bool
-	Watermark5hPercent *float64
-	MaxConcurrency     *int32
-	Note               string
-	Instance           string
-	Tier               string
-	AuthIndex          string
-	ErrorStatus        bool
-	ErrorReason        string
-	ErrorAt            *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	DeletedAt          *time.Time
+	ID                   uuid.UUID
+	Name                 string
+	BaseUrl              string
+	CpaKeyEnc            []byte
+	Enabled              bool
+	Watermark5hPercent   *float64
+	MaxConcurrency       *int32
+	Note                 string
+	Tier                 string
+	AuthIndex            string
+	ErrorStatus          bool
+	ErrorReason          string
+	ErrorAt              *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	DeletedAt            *time.Time
+	ManualK              *float64
+	ManagementKeyEnc     []byte
+	ExposedModels        []string
+	ProbeModel           *string
+	ProbeIntervalSeconds *int32
+}
+
+type AccountProbe struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	Model      string
+	Trigger    string
+	Ok         bool
+	StatusCode int32
+	Error      string
+	LatencyMs  int32
+	Released   bool
+	CreatedAt  time.Time
 }
 
 type AdminToken struct {
@@ -125,6 +141,18 @@ type LedgerEntry struct {
 	CreatedAt         time.Time
 }
 
+type ManagementKeyUse struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	Method     string
+	Path       string
+	Reason     string
+	StatusCode int32
+	Error      string
+	OperatorID *uuid.UUID
+	CreatedAt  time.Time
+}
+
 type NotificationPref struct {
 	UserID         uuid.UUID
 	Event          string
@@ -212,6 +240,128 @@ type PushSubscription struct {
 	Failures      int32
 }
 
+type QuotaBlock struct {
+	AccountID     uuid.UUID
+	StartAt       time.Time
+	EndAt         time.Time
+	Segments      int32
+	Excluded      int32
+	Gain          float64
+	CostUsd       float64
+	CleanGain     float64
+	CleanCostUsd  float64
+	Reference     float64
+	ReferenceMode string
+	Clean         bool
+}
+
+type QuotaCalibration struct {
+	ID        int64
+	AccountID uuid.UUID
+	Item      json.RawMessage
+	StartedNs int64
+	EndedNs   int64
+	Result    []byte
+}
+
+type QuotaEstimate struct {
+	AccountID            uuid.UUID
+	Tier                 string
+	State                string
+	Basis                string
+	K                    *float64
+	KSource              string
+	TotalsFrom           string
+	SafetyFactor         float64
+	Used5h               float64
+	Reset5h              *time.Time
+	Used7d               float64
+	Reset7d              *time.Time
+	FiveHourTotalUsd     float64
+	WeeklyTotalUsd       float64
+	RemainingFiveHourUsd float64
+	RemainingWeekUsd     float64
+	CleanBlocks          int32
+	TotalBlocks          int32
+	Segments             int32
+	ExcludedSegments     int32
+	Ratio                float64
+	ObservedAt           *time.Time
+	EstimatedAt          time.Time
+	Detail               json.RawMessage
+}
+
+type QuotaEstimatorState struct {
+	ID         bool
+	Generation int64
+	Holder     string
+	UpdatedAt  time.Time
+}
+
+type QuotaKBucket struct {
+	AccountID uuid.UUID
+	BucketNs  int64
+	Gain5h    float64
+	Gain7d    float64
+}
+
+type QuotaKTrendDaily struct {
+	AccountID        uuid.UUID
+	Day              time.Time
+	Gain5h           float64
+	Gain7d           float64
+	K                *float64
+	Segments         int32
+	ExcludedSegments int32
+	CostUsd          float64
+	Gain             float64
+	UpdatedAt        time.Time
+}
+
+type QuotaModelWeight struct {
+	ID        bool
+	Enabled   bool
+	Basis     string
+	Effective json.RawMessage
+	Estimate  json.RawMessage
+	Models    json.RawMessage
+	UpdatedAt time.Time
+}
+
+type QuotaReport struct {
+	ID        int64
+	AccountID uuid.UUID
+	RequestID uuid.UUID
+	AtNs      int64
+	Status    string
+}
+
+type QuotaReportWindow struct {
+	ReportID    int64
+	AccountID   uuid.UUID
+	LimitKey    string
+	Seconds     int64
+	AtNs        int64
+	UsedPercent float64
+	ResetNs     int64
+}
+
+type QuotaSegment struct {
+	ID        int64
+	AccountID uuid.UUID
+	BlockNs   int64
+	AtNs      int64
+	CostUsd   float64
+	Gain      float64
+	Models    []byte
+}
+
+type QuotaStream struct {
+	AccountID uuid.UUID
+	State     json.RawMessage
+	UpdatedAt time.Time
+}
+
 type ReconcileRun struct {
 	ID                uuid.UUID
 	StartedAt         time.Time
@@ -277,6 +427,7 @@ type RequestLog struct {
 	SessionHash       string
 	ClientIp          string
 	UserAgent         string
+	Accounting        string
 }
 
 type SafeguardAppeal struct {

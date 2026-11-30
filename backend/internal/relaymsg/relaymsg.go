@@ -44,6 +44,7 @@ const (
 	KeyExpired            = "key_expired"
 	IPNotAllowed          = "ip_not_allowed"
 	ModelNotAllowed       = "model_not_allowed"
+	ModelNotExposed       = "model_not_exposed"
 	KeyQuota              = "key_quota_exhausted"
 	KeyWindow             = "key_window_exhausted"
 	KeyWindowRecover      = "key_window_exhausted_recover"
@@ -100,6 +101,7 @@ var table = map[string][2]string{
 	KeyExpired:           {"API key 已过期", "API key has expired"},
 	IPNotAllowed:         {"客户端 IP 不在该 key 的 IP 白名单内", "client IP is not in the key's IP allowlist"},
 	ModelNotAllowed:      {"该 API key 不允许使用模型 \"{model}\"", "model \"{model}\" is not allowed for this API key"},
+	ModelNotExposed:      {"模型 \"{model}\" 不存在", "model \"{model}\" not found"},
 	KeyQuota:             {"API key 总额度已用完", "API key quota exhausted"},
 	KeyWindow:            {"API key {window} 窗口限额已用完", "API key {window} spending limit reached"},
 	KeyWindowRecover:     {"API key {window} 窗口限额已用完，预计 {recovers_at} 恢复", "API key {window} spending limit reached; expected to recover at {recovers_at}"},

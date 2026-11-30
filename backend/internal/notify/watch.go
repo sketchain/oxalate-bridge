@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,12 +43,17 @@ type AccountObs struct {
 	Age   time.Duration
 	// Full: "5h" or "week" when that window is used up, else "".
 	Full string
+	// Credential is the credential problem CPA's management API reports:
+	// sign_in, refresh, banned or "".
+	Credential       string
+	CredentialDetail string
 }
 
 type accountFlags struct {
 	Auth  bool   `json:"a"`
 	Stale bool   `json:"s"`
 	Full  string `json:"f"`
+	Cred  string `json:"c,omitempty"`
 }
 
 // ObserveAccounts compares the accounts with their previous state and sends
@@ -64,15 +70,23 @@ func (s *Service) ObserveAccounts(ctx context.Context, obs []AccountObs) error {
 		if raw, ok := prev[o.ID.String()]; ok {
 			_ = json.Unmarshal([]byte(raw), &p)
 		}
-		cur := accountFlags{Auth: o.AuthError, Stale: o.Stale, Full: o.Full}
+		cur := accountFlags{Auth: o.AuthError, Stale: o.Stale, Full: o.Full, Cred: o.Credential}
 		raw, _ := json.Marshal(cur)
 		next[o.ID.String()] = string(raw)
 		url := "/admin/accounts/" + o.ID.String()
 		o := o
-		if cur.Auth && !p.Auth {
+		// A mark set from a credential check is announced by
+		// account_credential instead.
+		if cur.Auth && !p.Auth && !strings.HasPrefix(o.Reason, "credential: ") {
 			s.emit(ctx, Notification{Event: AccountAuthError, Object: o.ID.String(), URL: url,
 				Params: func(l string) map[string]string {
 					return map[string]string{"name": o.Name, "cause": phrase(l, "auth_"+AuthCause(o.Reason), nil), "reason": o.Reason}
+				}})
+		}
+		if cur.Cred != "" && cur.Cred != p.Cred {
+			s.emit(ctx, Notification{Event: AccountCredential, Object: o.ID.String(), URL: url,
+				Params: func(l string) map[string]string {
+					return map[string]string{"name": o.Name, "problem": phrase(l, "cred_"+o.Credential, nil)}
 				}})
 		}
 		if cur.Stale && !p.Stale {

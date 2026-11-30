@@ -21,25 +21,28 @@ func (q *Queries) ClearAccountError(ctx context.Context, id uuid.UUID) error {
 }
 
 const createAccount = `-- name: CreateAccount :one
-INSERT INTO accounts (id, name, base_url, cpa_key_enc, quota_token_enc, enabled, watermark_5h_percent, max_concurrency, note,
-                      instance, tier, auth_index)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, name, base_url, cpa_key_enc, quota_token_enc, enabled, watermark_5h_percent, max_concurrency, note, instance, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at
+INSERT INTO accounts (id, name, base_url, cpa_key_enc, management_key_enc, enabled, watermark_5h_percent, max_concurrency, note,
+                      tier, auth_index, manual_k, exposed_models, probe_model, probe_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+RETURNING id, name, base_url, cpa_key_enc, enabled, watermark_5h_percent, max_concurrency, note, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at, manual_k, management_key_enc, exposed_models, probe_model, probe_interval_seconds
 `
 
 type CreateAccountParams struct {
-	ID                 uuid.UUID
-	Name               string
-	BaseUrl            string
-	CpaKeyEnc          []byte
-	QuotaTokenEnc      []byte
-	Enabled            bool
-	Watermark5hPercent *float64
-	MaxConcurrency     *int32
-	Note               string
-	Instance           string
-	Tier               string
-	AuthIndex          string
+	ID                   uuid.UUID
+	Name                 string
+	BaseUrl              string
+	CpaKeyEnc            []byte
+	ManagementKeyEnc     []byte
+	Enabled              bool
+	Watermark5hPercent   *float64
+	MaxConcurrency       *int32
+	Note                 string
+	Tier                 string
+	AuthIndex            string
+	ManualK              *float64
+	ExposedModels        []string
+	ProbeModel           *string
+	ProbeIntervalSeconds *int32
 }
 
 func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) (Account, error) {
@@ -48,14 +51,17 @@ func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) (A
 		arg.Name,
 		arg.BaseUrl,
 		arg.CpaKeyEnc,
-		arg.QuotaTokenEnc,
+		arg.ManagementKeyEnc,
 		arg.Enabled,
 		arg.Watermark5hPercent,
 		arg.MaxConcurrency,
 		arg.Note,
-		arg.Instance,
 		arg.Tier,
 		arg.AuthIndex,
+		arg.ManualK,
+		arg.ExposedModels,
+		arg.ProbeModel,
+		arg.ProbeIntervalSeconds,
 	)
 	var i Account
 	err := row.Scan(
@@ -63,12 +69,10 @@ func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) (A
 		&i.Name,
 		&i.BaseUrl,
 		&i.CpaKeyEnc,
-		&i.QuotaTokenEnc,
 		&i.Enabled,
 		&i.Watermark5hPercent,
 		&i.MaxConcurrency,
 		&i.Note,
-		&i.Instance,
 		&i.Tier,
 		&i.AuthIndex,
 		&i.ErrorStatus,
@@ -77,12 +81,17 @@ func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) (A
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ManualK,
+		&i.ManagementKeyEnc,
+		&i.ExposedModels,
+		&i.ProbeModel,
+		&i.ProbeIntervalSeconds,
 	)
 	return i, err
 }
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, name, base_url, cpa_key_enc, quota_token_enc, enabled, watermark_5h_percent, max_concurrency, note, instance, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at FROM accounts WHERE id = $1 AND deleted_at IS NULL
+SELECT id, name, base_url, cpa_key_enc, enabled, watermark_5h_percent, max_concurrency, note, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at, manual_k, management_key_enc, exposed_models, probe_model, probe_interval_seconds FROM accounts WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error) {
@@ -93,12 +102,10 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 		&i.Name,
 		&i.BaseUrl,
 		&i.CpaKeyEnc,
-		&i.QuotaTokenEnc,
 		&i.Enabled,
 		&i.Watermark5hPercent,
 		&i.MaxConcurrency,
 		&i.Note,
-		&i.Instance,
 		&i.Tier,
 		&i.AuthIndex,
 		&i.ErrorStatus,
@@ -107,12 +114,17 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ManualK,
+		&i.ManagementKeyEnc,
+		&i.ExposedModels,
+		&i.ProbeModel,
+		&i.ProbeIntervalSeconds,
 	)
 	return i, err
 }
 
 const listAccounts = `-- name: ListAccounts :many
-SELECT id, name, base_url, cpa_key_enc, quota_token_enc, enabled, watermark_5h_percent, max_concurrency, note, instance, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at FROM accounts WHERE deleted_at IS NULL ORDER BY created_at, id
+SELECT id, name, base_url, cpa_key_enc, enabled, watermark_5h_percent, max_concurrency, note, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at, manual_k, management_key_enc, exposed_models, probe_model, probe_interval_seconds FROM accounts WHERE deleted_at IS NULL ORDER BY created_at, id
 `
 
 func (q *Queries) ListAccounts(ctx context.Context) ([]Account, error) {
@@ -129,12 +141,10 @@ func (q *Queries) ListAccounts(ctx context.Context) ([]Account, error) {
 			&i.Name,
 			&i.BaseUrl,
 			&i.CpaKeyEnc,
-			&i.QuotaTokenEnc,
 			&i.Enabled,
 			&i.Watermark5hPercent,
 			&i.MaxConcurrency,
 			&i.Note,
-			&i.Instance,
 			&i.Tier,
 			&i.AuthIndex,
 			&i.ErrorStatus,
@@ -143,6 +153,11 @@ func (q *Queries) ListAccounts(ctx context.Context) ([]Account, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ManualK,
+			&i.ManagementKeyEnc,
+			&i.ExposedModels,
+			&i.ProbeModel,
+			&i.ProbeIntervalSeconds,
 		); err != nil {
 			return nil, err
 		}
@@ -179,11 +194,26 @@ func (q *Queries) LockAccountForUpdate(ctx context.Context, id uuid.UUID) (uuid.
 	return id_2, err
 }
 
+const setAccountAuthIndex = `-- name: SetAccountAuthIndex :exec
+UPDATE accounts SET auth_index = $2, updated_at = now() WHERE id = $1 AND auth_index = '' AND deleted_at IS NULL
+`
+
+type SetAccountAuthIndexParams struct {
+	ID        uuid.UUID
+	AuthIndex string
+}
+
+// Filled from the CPA management API when the admin left it empty.
+func (q *Queries) SetAccountAuthIndex(ctx context.Context, arg SetAccountAuthIndexParams) error {
+	_, err := q.db.Exec(ctx, setAccountAuthIndex, arg.ID, arg.AuthIndex)
+	return err
+}
+
 const setAccountEnabled = `-- name: SetAccountEnabled :one
 UPDATE accounts SET enabled = $2, error_status = CASE WHEN $2 THEN false ELSE error_status END,
                     error_reason = CASE WHEN $2 THEN '' ELSE error_reason END, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, name, base_url, cpa_key_enc, quota_token_enc, enabled, watermark_5h_percent, max_concurrency, note, instance, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at
+RETURNING id, name, base_url, cpa_key_enc, enabled, watermark_5h_percent, max_concurrency, note, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at, manual_k, management_key_enc, exposed_models, probe_model, probe_interval_seconds
 `
 
 type SetAccountEnabledParams struct {
@@ -199,12 +229,10 @@ func (q *Queries) SetAccountEnabled(ctx context.Context, arg SetAccountEnabledPa
 		&i.Name,
 		&i.BaseUrl,
 		&i.CpaKeyEnc,
-		&i.QuotaTokenEnc,
 		&i.Enabled,
 		&i.Watermark5hPercent,
 		&i.MaxConcurrency,
 		&i.Note,
-		&i.Instance,
 		&i.Tier,
 		&i.AuthIndex,
 		&i.ErrorStatus,
@@ -213,6 +241,11 @@ func (q *Queries) SetAccountEnabled(ctx context.Context, arg SetAccountEnabledPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ManualK,
+		&i.ManagementKeyEnc,
+		&i.ExposedModels,
+		&i.ProbeModel,
+		&i.ProbeIntervalSeconds,
 	)
 	return i, err
 }
@@ -241,26 +274,30 @@ func (q *Queries) SoftDeleteAccount(ctx context.Context, id uuid.UUID) error {
 }
 
 const updateAccount = `-- name: UpdateAccount :one
-UPDATE accounts SET name = $2, base_url = $3, cpa_key_enc = $4, quota_token_enc = $5, enabled = $6, watermark_5h_percent = $7,
-                    max_concurrency = $8, note = $9, instance = $10, tier = $11, auth_index = $12,
+UPDATE accounts SET name = $2, base_url = $3, cpa_key_enc = $4, management_key_enc = $5, enabled = $6, watermark_5h_percent = $7,
+                    max_concurrency = $8, note = $9, tier = $10, auth_index = $11, manual_k = $12, exposed_models = $13,
+                    probe_model = $14, probe_interval_seconds = $15,
                     error_status = false, error_reason = '', error_at = NULL, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, name, base_url, cpa_key_enc, quota_token_enc, enabled, watermark_5h_percent, max_concurrency, note, instance, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at
+RETURNING id, name, base_url, cpa_key_enc, enabled, watermark_5h_percent, max_concurrency, note, tier, auth_index, error_status, error_reason, error_at, created_at, updated_at, deleted_at, manual_k, management_key_enc, exposed_models, probe_model, probe_interval_seconds
 `
 
 type UpdateAccountParams struct {
-	ID                 uuid.UUID
-	Name               string
-	BaseUrl            string
-	CpaKeyEnc          []byte
-	QuotaTokenEnc      []byte
-	Enabled            bool
-	Watermark5hPercent *float64
-	MaxConcurrency     *int32
-	Note               string
-	Instance           string
-	Tier               string
-	AuthIndex          string
+	ID                   uuid.UUID
+	Name                 string
+	BaseUrl              string
+	CpaKeyEnc            []byte
+	ManagementKeyEnc     []byte
+	Enabled              bool
+	Watermark5hPercent   *float64
+	MaxConcurrency       *int32
+	Note                 string
+	Tier                 string
+	AuthIndex            string
+	ManualK              *float64
+	ExposedModels        []string
+	ProbeModel           *string
+	ProbeIntervalSeconds *int32
 }
 
 func (q *Queries) UpdateAccount(ctx context.Context, arg UpdateAccountParams) (Account, error) {
@@ -269,14 +306,17 @@ func (q *Queries) UpdateAccount(ctx context.Context, arg UpdateAccountParams) (A
 		arg.Name,
 		arg.BaseUrl,
 		arg.CpaKeyEnc,
-		arg.QuotaTokenEnc,
+		arg.ManagementKeyEnc,
 		arg.Enabled,
 		arg.Watermark5hPercent,
 		arg.MaxConcurrency,
 		arg.Note,
-		arg.Instance,
 		arg.Tier,
 		arg.AuthIndex,
+		arg.ManualK,
+		arg.ExposedModels,
+		arg.ProbeModel,
+		arg.ProbeIntervalSeconds,
 	)
 	var i Account
 	err := row.Scan(
@@ -284,12 +324,10 @@ func (q *Queries) UpdateAccount(ctx context.Context, arg UpdateAccountParams) (A
 		&i.Name,
 		&i.BaseUrl,
 		&i.CpaKeyEnc,
-		&i.QuotaTokenEnc,
 		&i.Enabled,
 		&i.Watermark5hPercent,
 		&i.MaxConcurrency,
 		&i.Note,
-		&i.Instance,
 		&i.Tier,
 		&i.AuthIndex,
 		&i.ErrorStatus,
@@ -298,28 +336,11 @@ func (q *Queries) UpdateAccount(ctx context.Context, arg UpdateAccountParams) (A
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ManualK,
+		&i.ManagementKeyEnc,
+		&i.ExposedModels,
+		&i.ProbeModel,
+		&i.ProbeIntervalSeconds,
 	)
 	return i, err
-}
-
-const updateAccountQuotaInfo = `-- name: UpdateAccountQuotaInfo :exec
-UPDATE accounts SET instance = $2, tier = $3, auth_index = $4, updated_at = now()
-WHERE id = $1 AND (instance, tier, auth_index) IS DISTINCT FROM ($2, $3, $4)
-`
-
-type UpdateAccountQuotaInfoParams struct {
-	ID        uuid.UUID
-	Instance  string
-	Tier      string
-	AuthIndex string
-}
-
-func (q *Queries) UpdateAccountQuotaInfo(ctx context.Context, arg UpdateAccountQuotaInfoParams) error {
-	_, err := q.db.Exec(ctx, updateAccountQuotaInfo,
-		arg.ID,
-		arg.Instance,
-		arg.Tier,
-		arg.AuthIndex,
-	)
-	return err
 }

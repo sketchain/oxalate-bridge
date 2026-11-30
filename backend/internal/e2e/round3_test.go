@@ -3,16 +3,13 @@ package e2e
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 
-	"github.com/sketchain/oxalate-bridge/backend/internal/cpa"
-	"github.com/sketchain/oxalate-bridge/backend/internal/fakecpa"
 	"github.com/sketchain/oxalate-bridge/backend/internal/testutil"
 )
 
@@ -155,8 +152,7 @@ func TestAdminOverview(t *testing.T) {
 		t.Fatalf("overview %s", ov)
 	}
 	// A 5-hour window above the watermark counts as penalized.
-	e.cpaA.Set(func(c *fakecpa.CPA) { c.FiveUsed = 85 })
-	testutil.Must(t, e.rep.App.Jobs.PollQuotas(context.Background()))
+	e.setQuota(e.accA, 85, 10, 20, 100)
 	ov = rawGet(t, e.admin, "/admin/overview")
 	if gjson.Get(ov, "accounts.penalized").Int() != 1 || gjson.Get(ov, "accounts.normal").Int() != 0 {
 		t.Fatalf("penalized %s", gjson.Get(ov, "accounts").Raw)
@@ -175,14 +171,18 @@ func TestAccountValidateSoldAndKeyAdmin(t *testing.T) {
 	// Validate is a dry run: nothing is saved.
 	before := e.scalar("SELECT count(*) FROM " + e.schema + ".accounts")
 	res := e.admin.must("POST", "/admin/accounts/validate", map[string]any{"base_url": e.cpaA.URL(), "cpa_key": e.cpaA.Key,
-		"quota_token": e.cpaA.QuotaToken}, 200)
-	if res["ok"] != true || res["instance"] != "a" || res["tier"] != "max5x" || res["auth_index"] != "acct-a" {
+		"management_key": e.cpaA.ManagementKey}, 200)
+	if res["ok"] != true || res["management_checked"] != true || res["auth_index"] != "acct-a" || res["health"] == nil {
 		t.Fatalf("validate %v", res)
 	}
 	bad := e.admin.must("POST", "/admin/accounts/validate", map[string]any{"base_url": e.cpaA.URL(), "cpa_key": "wrong",
-		"quota_token": e.cpaA.QuotaToken}, 200)
-	if bad["ok"] != false || bad["models_ok"] != false || bad["quota_ok"] != true {
+		"management_key": e.cpaA.ManagementKey}, 200)
+	if bad["ok"] != false || bad["models_ok"] != false || bad["management_ok"] != true {
 		t.Fatalf("validate bad key %v", bad)
+	}
+	// Without a management key only the models are checked.
+	if plain := e.admin.must("POST", "/admin/accounts/validate", map[string]any{"base_url": e.cpaA.URL(), "cpa_key": e.cpaA.Key}, 200); plain["ok"] != true || plain["management_checked"] != false {
+		t.Fatalf("validate without management key %v", plain)
 	}
 	if after := e.scalar("SELECT count(*) FROM " + e.schema + ".accounts"); after != before {
 		t.Fatalf("validate saved an account: %d -> %d", before, after)
@@ -224,45 +224,41 @@ func TestAccountValidateSoldAndKeyAdmin(t *testing.T) {
 	}
 }
 
-// The account views carry k from the cpa-quota estimates when available.
+// The account views carry k from the published snapshot, else the stored
+// estimate; a manual k overrides the estimator's.
 func TestAccountK(t *testing.T) {
 	e := setup(t, envOpts{balanceMicro: 1_000_000, noPlan: true})
 	ctx := context.Background()
-	// The account's k is exactly /quota's accounts[0].k (week total ÷ 5h total).
-	req, _ := http.NewRequest("GET", e.cpaA.URL()+cpa.QuotaPath, nil)
-	req.Header.Set("Authorization", "Bearer "+e.cpaA.QuotaToken)
-	resp, err := http.DefaultClient.Do(req)
-	testutil.Must(t, err)
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	quotaK := gjson.GetBytes(raw, "accounts.0.k")
-	if !quotaK.Exists() || quotaK.Float() < 5 || quotaK.Float() > 10 {
-		t.Fatalf("/quota k %s (want week ÷ 5h total, 5–10)", quotaK.Raw)
+	// The snapshot's k (week total ÷ 5h total).
+	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts"), "items.0.k").Float(); k != 10 {
+		t.Fatalf("list k %v", k)
 	}
-	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts"), "items.0.k").Float(); k != quotaK.Float() {
-		t.Fatalf("list k %v, /quota k %v", k, quotaK.Float())
+	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts/"+e.accA), "k").Float(); k != 10 {
+		t.Fatalf("detail k %v", k)
 	}
-	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts/"+e.accA), "k").Float(); k != quotaK.Float() {
-		t.Fatalf("detail k %v, /quota k %v", k, quotaK.Float())
-	}
-
-	// Without k in /quota: the estimate's k, else null.
-	e.cpaA.Set(func(c *fakecpa.CPA) { c.OmitK = true })
-	testutil.Must(t, e.rep.App.Jobs.PollQuotas(ctx))
-	cq := cpaQuotaSchema(t, e, false)
+	// Without a snapshot: the stored estimate's k, else null.
+	id := uuid.MustParse(e.accA)
+	testutil.Must(t, e.rep.App.St.R.Del(ctx, e.rep.App.St.QuotaKey(id)).Err())
+	e.rep.App.Cat.SetSnapshot(id, nil)
 	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts"), "items.0.k"); k.Type != gjson.Null {
-		t.Fatalf("k without /quota k and cpa-quota: %s", k.Raw)
+		t.Fatalf("k without snapshot or estimate: %s", k.Raw)
 	}
-	cpaQuotaSchema(t, e, true)
-	_, err = e.rep.App.Pool.Exec(ctx, `INSERT INTO `+cq+`.estimates (instance, auth_index, tier, state, basis, k, k_source, totals_from, safety_factor, used_5h, used_7d, five_hour_total_usd, weekly_total_usd,
-		remaining_five_hour_usd, remaining_week_usd, clean_blocks, total_blocks, segments, excluded_segments, ratio, estimated_at, detail)
-		VALUES ('a', 'acct-a', 'max5x', 'estimated', 'raw', 6.5, 'fit', 'tier', 0.9, 10, 20, 10, 100, 9, 72,
-		1, 1, 1, 0, 1, now(), '{}')`)
+	_, err := e.rep.App.Pool.Exec(ctx, `INSERT INTO quota_estimates (account_id, tier, state, basis, k, k_source, totals_from, safety_factor,
+		used_5h, used_7d, five_hour_total_usd, weekly_total_usd, remaining_five_hour_usd, remaining_week_usd, clean_blocks, total_blocks,
+		segments, excluded_segments, ratio, estimated_at, detail)
+		VALUES ($1, 'max5x', 'estimated', 'raw', 6.5, 'auto', 'estimated', 0.9, 10, 20, 10, 100, 9, 72, 1, 1, 1, 0, 1, now(), '{}')`, e.accA)
 	testutil.Must(t, err)
 	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts"), "items.0.k").Float(); k != 6.5 {
 		t.Fatalf("list k %v", k)
 	}
 	if k := gjson.Get(rawGet(t, e.admin, "/admin/accounts/"+e.accA), "k").Float(); k != 6.5 {
 		t.Fatalf("detail k %v", k)
+	}
+	// A manual k is stored on the account and validated.
+	if acc := e.admin.must("PATCH", "/admin/accounts/"+e.accA, map[string]any{"manual_k": 7.25}, 200); acc["manual_k"] != 7.25 {
+		t.Fatalf("manual k %v", acc)
+	}
+	if code := e.admin.do("PATCH", "/admin/accounts/"+e.accA, map[string]any{"manual_k": -1}, nil); code != 400 {
+		t.Fatalf("negative manual k %d", code)
 	}
 }

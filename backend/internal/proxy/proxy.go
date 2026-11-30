@@ -23,8 +23,10 @@ import (
 
 	"github.com/sketchain/oxalate-bridge/backend/internal/authcache"
 	"github.com/sketchain/oxalate-bridge/backend/internal/billing"
+	"github.com/sketchain/oxalate-bridge/backend/internal/health"
 	"github.com/sketchain/oxalate-bridge/backend/internal/keymeter"
 	"github.com/sketchain/oxalate-bridge/backend/internal/metrics"
+	"github.com/sketchain/oxalate-bridge/backend/internal/quota/quotaheaders"
 	"github.com/sketchain/oxalate-bridge/backend/internal/relaymsg"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
 	"github.com/sketchain/oxalate-bridge/backend/internal/rstate"
@@ -36,6 +38,10 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/store"
 	"github.com/sketchain/oxalate-bridge/backend/internal/usage"
 )
+
+// CodeModelNotExposed refuses a model the global exposed-model list leaves
+// out; the answer reads like an unknown model.
+const CodeModelNotExposed = "model_not_exposed"
 
 // Lease and hold lifetimes; both are refreshed while a request runs.
 const (
@@ -70,6 +76,9 @@ type Proxy struct {
 	// Safeguard locks users out after their allowance of refusals, refuses
 	// blocklisted prompts and records refusals.
 	Safeguard *safeguard.Service
+	// Health judges upstream auth errors and probes accounts CPA cooled
+	// (nil = a 401/403 only cools the account).
+	Health *health.Service
 }
 
 // NewTransport is the pooled transport used for CPA. There is no overall
@@ -242,6 +251,8 @@ type call struct {
 	balanceRej *keymeter.Rejection
 	// refusal is a safeguard refusal seen in the response.
 	refusal *safeguard.Refusal
+	// quotaReports are the unified quota headers of the attempts so far.
+	quotaReports []settle.QuotaReport
 }
 
 // admission is an admitted tier with its account candidates.
@@ -286,6 +297,12 @@ func (p *Proxy) ServeRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rej := keymeter.CheckStatic(auth, p.ClientIP(r), c.ri.normModel, start); rej != nil {
+		c.rejectKey(w, rej)
+		return
+	}
+	if !p.Router.GlobalExposes(c.ri.normModel) {
+		rej := &keymeter.Rejection{Status: http.StatusNotFound, Type: "not_found_error", Code: CodeModelNotExposed,
+			MsgID: relaymsg.ModelNotExposed, MsgParams: map[string]string{"model": c.ri.model}}
 		c.rejectKey(w, rej)
 		return
 	}
@@ -778,13 +795,31 @@ func (c *call) buildRequest(ctx context.Context, a *router.Account, body []byte)
 	return req, nil
 }
 
-func responseHeaderDrop(name string) bool {
-	switch strings.ToLower(name) {
-	case "connection", "proxy-connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
-		"transfer-encoding", "upgrade", "content-length":
+// responseHeaderAllow is the whitelist of upstream response headers passed
+// to clients. Everything else is dropped: the anthropic-ratelimit-* headers
+// describe the upstream account's quota, anthropic-organization-id names its
+// organization, and CPA or proxy headers describe our infrastructure.
+// Hop-by-hop headers and Content-Length are handled by the server itself.
+func responseHeaderAllow(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Content-Type", // body format (JSON or text/event-stream)
+		"Content-Encoding", // needed to decode the body when upstream compressed it
+		"Cache-Control",    // SSE answers carry no-cache, which intermediaries must see
+		"Retry-After",      // clients back off on 429 / 529 as the API asks
+		"X-Should-Retry",   // the API's retry hint, read by the official SDKs
+		"Request-Id":       // the API's request id, shown by clients when reporting errors
 		return true
 	}
 	return false
+}
+
+// copyResponseHeaders copies the whitelisted upstream headers.
+func copyResponseHeaders(dst, src http.Header) {
+	for name, values := range src {
+		if responseHeaderAllow(name) {
+			dst[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		}
+	}
 }
 
 // idleReader cancels the upstream request when no byte arrives for d.
@@ -834,6 +869,7 @@ func (c *call) attempt(a *router.Account, body []byte) attemptResult {
 		cancel()
 		return attemptResult{err: err}
 	}
+	c.recordQuota(a, sent, resp)
 	res := attemptResult{resp: resp, cancel: cancel, timer: timer, firstMs: int(time.Since(sent).Milliseconds())}
 	resp.Body = &idleReader{rc: resp.Body, timer: timer, d: idle}
 	if resp.StatusCode >= 400 {
@@ -843,6 +879,22 @@ func (c *call) attempt(a *router.Account, body []byte) attemptResult {
 		cancel()
 	}
 	return res
+}
+
+// recordQuota keeps what a response's unified quota headers report about
+// the attempt's account; settle stores it with the request.
+func (c *call) recordQuota(a *router.Account, sent time.Time, resp *http.Response) {
+	report := quotaheaders.Parse(resp.Header)
+	if report == nil {
+		return
+	}
+	q := settle.QuotaReport{AccountID: a.ID, At: sent.UTC(), Status: report.Status}
+	for _, w := range report.Windows {
+		q.Windows = append(q.Windows, settle.QuotaWindow{LimitKey: w.LimitKey, Seconds: w.Seconds, UsedPercent: w.UsedPercent, ResetAt: w.ResetAt})
+	}
+	c.mu.Lock()
+	c.quotaReports = append(c.quotaReports, q)
+	c.mu.Unlock()
 }
 
 // retryable classifies a failed attempt and applies its account side effects.
@@ -862,17 +914,42 @@ func (c *call) handleFailure(a *router.Account, res attemptResult) (retry bool) 
 	case status == http.StatusTooManyRequests:
 		metrics.UpstreamErrors.WithLabelValues("429").Inc()
 		_ = c.p.St.SetCooldown(ctx, a.ID, c.cooldownUntil429(a, res.resp, now), "upstream 429", now)
+		c.maybeProbe(a, res.errBody)
 		return true
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		metrics.UpstreamErrors.WithLabelValues("auth").Inc()
-		c.markAccountError(a, "upstream "+strconv.Itoa(status)+": "+truncate(string(res.errBody), 200))
+		// One error never decides: cool the account now (it is excluded
+		// from this request's retries anyway) and mark it in error only
+		// once the management API or a second error confirms it.
+		_ = c.p.St.SetCooldown(ctx, a.ID, now.Add(time.Duration(c.set.Cooldown5xxSeconds)*time.Second), "upstream "+strconv.Itoa(status), now)
+		if c.p.Health != nil {
+			body := append([]byte(nil), res.errBody...)
+			go func() {
+				jctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if v := c.p.Health.JudgeAuthError(jctx, a, status, body); v.Confirmed {
+					c.markAccountError(a, v.Reason)
+				} else {
+					c.p.Log.Warn("upstream auth error not confirmed as an account problem", "account", a.ID, "reason", v.Reason)
+				}
+			}()
+		}
 		return true
 	case status >= 500:
 		metrics.UpstreamErrors.WithLabelValues("5xx").Inc()
 		_ = c.p.St.SetCooldown(ctx, a.ID, now.Add(time.Duration(c.set.Cooldown5xxSeconds)*time.Second), "upstream "+strconv.Itoa(status), now)
+		c.maybeProbe(a, res.errBody)
 		return true
 	}
 	return false
+}
+
+// maybeProbe asks for a probe when CPA itself refused the account because
+// it cooled the credential (never on an upstream answer).
+func (c *call) maybeProbe(a *router.Account, body []byte) {
+	if c.p.Health != nil && health.CPARefusal(body) {
+		c.p.Health.MaybeProbe(a, "cpa_refusal")
+	}
 }
 
 func truncate(s string, n int) string {
@@ -1007,12 +1084,7 @@ func (c *call) nextAccount(adm *admission, failed *router.Account, cands *[]rout
 }
 
 func (c *call) writeUpstreamError(w http.ResponseWriter, res attemptResult) {
-	for name, values := range res.resp.Header {
-		if responseHeaderDrop(name) {
-			continue
-		}
-		w.Header()[name] = values
-	}
+	copyResponseHeaders(w.Header(), res.resp.Header)
 	w.Header().Set("Content-Length", strconv.Itoa(len(res.errBody)))
 	w.WriteHeader(res.resp.StatusCode)
 	_, _ = w.Write(res.errBody)
@@ -1025,12 +1097,7 @@ func (c *call) stream(w http.ResponseWriter, res attemptResult, account *router.
 		resp.Body.Close()
 		res.cancel()
 	}()
-	for name, values := range resp.Header {
-		if responseHeaderDrop(name) {
-			continue
-		}
-		w.Header()[name] = values
-	}
+	copyResponseHeaders(w.Header(), resp.Header)
 	isSSE := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	if !isSSE && resp.ContentLength >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
@@ -1140,6 +1207,7 @@ func (c *call) settle(adm *admission, account *router.Account, status int, errTy
 		// count_tokens is logged, never billed.
 	case u.Seen:
 		rec.UpstreamCost, rec.Unpriced = billing.Cost(table, u.Model, c.ri.model, b)
+		rec.Accounting = b.Quality
 	case status == http.StatusOK:
 		rec.UsageMissing = true
 		rec.UpstreamCost, rec.Unpriced = billing.EstimateInput(table, c.ri.model, len(c.body))
@@ -1151,6 +1219,7 @@ func (c *call) settle(adm *admission, account *router.Account, status int, errTy
 	c.mu.Lock()
 	hasHold := c.held && c.holdWallet == adm.wallet
 	c.held = false
+	rec.QuotaReports = c.quotaReports
 	c.mu.Unlock()
 	if !hasHold && rec.Billed == 0 {
 		rec.Wallet = ""

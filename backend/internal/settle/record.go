@@ -42,6 +42,8 @@ type Record struct {
 	ModelMult    float64 `json:"model_multiplier"`
 	Unpriced     bool    `json:"unpriced"`
 	UsageMissing bool    `json:"usage_missing"`
+	// Accounting is the usage's accounting quality (pricing.Quality*).
+	Accounting string `json:"accounting,omitempty"`
 
 	LatencyMs   int    `json:"latency_ms"`
 	FirstByteMs int    `json:"first_byte_ms"`
@@ -50,9 +52,32 @@ type Record struct {
 	ClientIP    string `json:"client_ip,omitempty"`
 	UserAgent   string `json:"user_agent,omitempty"`
 
+	// QuotaReports are the unified quota headers of every upstream attempt
+	// of the request (retries included), each on the attempt's account.
+	QuotaReports []QuotaReport `json:"quota_reports,omitempty"`
+
 	// Wallet is the Redis wallet charged with Billed ("" when nothing was
 	// charged); its pending counter is decremented once the record is in PG.
 	Wallet string `json:"wallet,omitempty"`
+}
+
+// QuotaReport is what one upstream response's anthropic-ratelimit-unified-*
+// headers said about its account's quota.
+type QuotaReport struct {
+	AccountID uuid.UUID `json:"account_id"`
+	At        time.Time `json:"at"`
+	// Status is the unified limit's status (allowed, allowed_warning,
+	// rejected; "" when not reported).
+	Status  string        `json:"status"`
+	Windows []QuotaWindow `json:"windows"`
+}
+
+// QuotaWindow is one reported window; ResetAt is zero when not reported.
+type QuotaWindow struct {
+	LimitKey    string    `json:"limit_key"`
+	Seconds     int64     `json:"seconds"`
+	UsedPercent float64   `json:"used_percent"`
+	ResetAt     time.Time `json:"reset_at,omitzero"`
 }
 
 // BalanceTier reports whether a tier charges the user's balance.

@@ -269,7 +269,7 @@ func persist(ctx context.Context, tx *store.Tx, entries []entry, batchID string)
 			ReasoningTokens: r.ReasoningTokens, UpstreamCostMicro: r.UpstreamCost, BilledMicro: r.Billed,
 			TierMultiplier: r.TierMult, ModelMultiplier: r.ModelMult, Unpriced: r.Unpriced, UsageMissing: r.UsageMissing,
 			LatencyMs: int32(r.LatencyMs), FirstByteMs: int32(r.FirstByteMs), Retries: int32(r.Retries),
-			SessionHash: r.SessionHash, ClientIp: r.ClientIP, UserAgent: r.UserAgent,
+			SessionHash: r.SessionHash, ClientIp: r.ClientIP, UserAgent: r.UserAgent, Accounting: r.Accounting,
 		})
 		if err != nil {
 			if isNoRows(err) {
@@ -279,6 +279,9 @@ func persist(ctx context.Context, tx *store.Tx, entries []entry, batchID string)
 		}
 		_ = inserted
 		settled = append(settled, r.Summarize())
+		if err := insertQuotaReports(ctx, tx, r); err != nil {
+			return nil, nil, nil, err
+		}
 
 		account := uuid.Nil
 		if r.AccountID != nil {
@@ -408,3 +411,31 @@ func persistKeyUsage(ctx context.Context, tx *store.Tx, charges map[uuid.UUID][]
 }
 
 func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+// insertQuotaReports stores a record's quota reports. They are written with
+// the request log row, so a redelivered record (whose row already exists)
+// never stores them twice.
+func insertQuotaReports(ctx context.Context, tx *store.Tx, r Record) error {
+	for _, report := range r.QuotaReports {
+		if len(report.Windows) == 0 || report.AccountID == uuid.Nil {
+			continue
+		}
+		at := report.At.UnixNano()
+		id, err := tx.Q.InsertQuotaReport(ctx, sqlc.InsertQuotaReportParams{AccountID: report.AccountID, RequestID: r.RequestID,
+			AtNs: at, Status: report.Status})
+		if err != nil {
+			return fmt.Errorf("insert quota report %s: %w", r.RequestID, err)
+		}
+		for _, w := range report.Windows {
+			reset := int64(0)
+			if !w.ResetAt.IsZero() {
+				reset = w.ResetAt.UnixNano()
+			}
+			if err := tx.Q.InsertQuotaReportWindow(ctx, sqlc.InsertQuotaReportWindowParams{ReportID: id, AccountID: report.AccountID,
+				LimitKey: w.LimitKey, Seconds: w.Seconds, AtNs: at, UsedPercent: w.UsedPercent, ResetNs: reset}); err != nil {
+				return fmt.Errorf("insert quota report window %s: %w", r.RequestID, err)
+			}
+		}
+	}
+	return nil
+}

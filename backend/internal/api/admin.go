@@ -18,7 +18,9 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/config"
 	"github.com/sketchain/oxalate-bridge/backend/internal/cpa"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
+	"github.com/sketchain/oxalate-bridge/backend/internal/health"
 	"github.com/sketchain/oxalate-bridge/backend/internal/jobs"
+	"github.com/sketchain/oxalate-bridge/backend/internal/quota"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
 	"github.com/sketchain/oxalate-bridge/backend/internal/safeguard"
 	"github.com/sketchain/oxalate-bridge/backend/internal/secret"
@@ -371,11 +373,35 @@ func (s *Server) effectiveWatermark(row sqlc.Account) float64 {
 
 func (s *Server) accountOf(ctx context.Context, row sqlc.Account, st *router.AccountState, now time.Time) Account {
 	wm := s.effectiveWatermark(row)
+	cfg := s.Settings.Get()
 	out := Account{Id: row.ID, Name: row.Name, BaseUrl: row.BaseUrl, Enabled: row.Enabled,
 		Watermark5hPercent: nullFloat(row.Watermark5hPercent), Watermark5hPercentEffective: wm,
-		MaxConcurrency: nullInt32(row.MaxConcurrency), Note: row.Note, Instance: row.Instance,
-		Tier: row.Tier, AuthIndex: row.AuthIndex, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		MaxConcurrency: nullInt32(row.MaxConcurrency), Note: row.Note, Tier: row.Tier, AuthIndex: row.AuthIndex,
+		ManualK: nullFloat(row.ManualK), HasManagementKey: len(row.ManagementKeyEnc) > 0,
+		ExposedModels: nullable.NewNullNullable[[]string](), ExposedModelsEffective: cfg.ExposedModels,
+		ProbeModel: nullable.NewNullNullable[string](), ProbeModelEffective: cfg.ProbeModel,
+		ProbeIntervalSeconds: nullInt32(row.ProbeIntervalSeconds), ProbeIntervalSecondsEffective: cfg.ProbeIntervalSeconds,
+		Health: nullable.NewNullNullable[AccountHealth](), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		Runtime: s.runtimeOf(ctx, row, st, now), WeekTotalMicro: nullable.NewNullNullable[int64]()}
+	if row.ExposedModels != nil {
+		out.ExposedModels = nullable.NewNullableWithValue(row.ExposedModels)
+		out.ExposedModelsEffective = row.ExposedModels
+	}
+	if out.ExposedModelsEffective == nil {
+		out.ExposedModelsEffective = []string{}
+	}
+	if row.ProbeModel != nil {
+		out.ProbeModel = nullable.NewNullableWithValue(*row.ProbeModel)
+		out.ProbeModelEffective = *row.ProbeModel
+	}
+	if row.ProbeIntervalSeconds != nil {
+		out.ProbeIntervalSecondsEffective = int(*row.ProbeIntervalSeconds)
+	}
+	if out.HasManagementKey && s.Health != nil {
+		if h := s.Health.Get(ctx, row.ID); h != nil {
+			out.Health = nullable.NewNullableWithValue(healthOf(h, now))
+		}
+	}
 	s.fillSold(ctx, &out, st)
 	return out
 }
@@ -403,23 +429,17 @@ func (s *Server) accountStates(ctx context.Context, ids ...uuid.UUID) map[uuid.U
 // validation is the outcome of checking an account connection.
 type validation struct {
 	result AccountTestResult
-	quota  *cpa.QuotaResponse
 	models []string
+	health *health.Health
 }
 
-func (s *Server) validateAccount(ctx context.Context, baseURL, cpaKey, quotaToken string) validation {
+// validateAccount calls /v1/models with the CPA key and, with a management
+// key, the management API's credential list (audited under id; uuid.Nil
+// for a dry run).
+func (s *Server) validateAccount(ctx context.Context, id uuid.UUID, baseURL, cpaKey, managementKey, authIndex, reason string) validation {
 	var v validation
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	q, err := s.CPA.Quota(cctx, baseURL, quotaToken)
-	if err != nil {
-		msg := err.Error()
-		v.result.QuotaError = &msg
-	} else {
-		acc := q.Accounts[0]
-		v.result.Instance, v.result.Tier, v.result.AuthIndex = &q.Instance, &q.Tier, &acc.AuthIndex
-		v.result.QuotaOk, v.quota = true, q
-	}
 	models, err := s.CPA.Models(cctx, baseURL, cpaKey)
 	if err != nil {
 		msg := err.Error()
@@ -428,7 +448,24 @@ func (s *Server) validateAccount(ctx context.Context, baseURL, cpaKey, quotaToke
 		v.result.ModelsOk, v.models = true, models
 		v.result.Models = &models
 	}
-	v.result.Ok = v.result.QuotaOk && v.result.ModelsOk
+	mgmtOK := true
+	if managementKey != "" && s.Health != nil {
+		v.result.ManagementChecked = true
+		h := s.Health.Inspect(cctx, id, baseURL, managementKey, authIndex, reason, operatorID(ctx), nil)
+		v.health = &h
+		mgmtOK = h.Error == "" && h.Found
+		v.result.ManagementOk = &mgmtOK
+		if !mgmtOK {
+			msg := h.Error
+			v.result.ManagementError = &msg
+		} else {
+			ai := h.AuthIndex
+			v.result.AuthIndex = &ai
+			out := healthOf(&h, time.Now().UTC())
+			v.result.Health = &out
+		}
+	}
+	v.result.Ok = v.result.ModelsOk && mgmtOK
 	return v
 }
 
@@ -437,29 +474,44 @@ func (v validation) err() error {
 		return nil
 	}
 	var parts []string
-	if v.result.QuotaError != nil {
-		parts = append(parts, "/quota: "+*v.result.QuotaError)
-	}
 	if v.result.ModelsError != nil {
 		parts = append(parts, "/v1/models: "+*v.result.ModelsError)
+	}
+	if v.result.ManagementError != nil {
+		parts = append(parts, "management API: "+*v.result.ManagementError)
 	}
 	return upstreamInvalid(strings.Join(parts, "; "))
 }
 
-// storeValidation seeds Redis with the snapshot and models just fetched so
-// the account is routable at once.
-func (s *Server) storeValidation(ctx context.Context, id uuid.UUID, v validation) {
-	now := time.Now().UTC()
-	if v.quota != nil {
-		snap := cpa.Snapshot{FetchedAt: now, LastAttemptAt: now, DatabaseStatus: v.quota.Database.Status,
-			EstimatesReady: v.quota.Estimates.Loaded, Instance: v.quota.Instance,
-			Tier: v.quota.Tier, Account: v.quota.Accounts[0], HasData: true}
-		raw, _ := json.Marshal(snap)
-		_ = s.St.R.Set(ctx, s.St.QuotaKey(id), raw, 0).Err()
+// authIndexOf is the credential index to store: the admin's, else the one
+// the management API reported.
+func (v validation) authIndexOf(given string) string {
+	if given == "" && v.health != nil && v.health.Found {
+		return v.health.AuthIndex
 	}
+	return given
+}
+
+// storeValidation seeds Redis with the models and credential health just
+// fetched so the account is routable at once.
+func (s *Server) storeValidation(ctx context.Context, id uuid.UUID, v validation) {
 	if v.models != nil {
 		raw, _ := json.Marshal(v.models)
 		_ = s.St.R.Set(ctx, s.St.ModelsKey(id), raw, 0).Err()
+	}
+	if v.health != nil && s.Health != nil {
+		s.Health.Save(ctx, id, v.health)
+	}
+}
+
+// applyHealth acts on the credential health stored by a validation (marks
+// a confirmed problem) once the catalog knows the account.
+func (s *Server) applyHealth(ctx context.Context, id uuid.UUID, v validation) {
+	if v.health == nil || s.Health == nil {
+		return
+	}
+	if a, ok := s.Cat.Account(id); ok {
+		s.Health.Apply(ctx, a, v.health)
 	}
 }
 
@@ -508,11 +560,91 @@ func checkAccountNumbers(wm *float64, conc *int32) error {
 	return nil
 }
 
+// accountChoices are the operator's per-account estimator and routing
+// choices after validation.
+type accountChoices struct {
+	tier          string
+	manualK       *float64
+	exposedModels []string
+	probeModel    *string
+	probeInterval *int32
+}
+
+// resolveChoices applies the request's fields to the current values and
+// validates them. Unspecified nullable fields keep cur.
+func (s *Server) resolveChoices(cur accountChoices, tier *string, manualK nullable.Nullable[float64], exposed nullable.Nullable[[]string],
+	probeModel nullable.Nullable[string], probeInterval nullable.Nullable[int]) (accountChoices, error) {
+	out := cur
+	if tier != nil {
+		out.tier = strings.TrimSpace(*tier)
+	}
+	if !quota.KnownTier(s.Settings.Get().QuotaEstimator.Tiers, out.tier) {
+		return out, badRequest("tier must be one of the tiers in settings quota_estimator.tiers")
+	}
+	out.manualK = optFloat(manualK, cur.manualK)
+	if out.manualK != nil && !(*out.manualK > 0) {
+		return out, badRequest("manual_k must be > 0")
+	}
+	if exposed.IsSpecified() {
+		out.exposedModels = nil
+		if !exposed.IsNull() {
+			list := exposed.MustGet()
+			if len(list) > 200 {
+				return out, badRequest("exposed_models holds at most 200 models")
+			}
+			seen := map[string]bool{}
+			for _, m := range list {
+				n := billing.NormalizeModel(m)
+				if n == "" {
+					return out, badRequest("exposed_models holds an empty model name")
+				}
+				if !seen[n] {
+					seen[n] = true
+					out.exposedModels = append(out.exposedModels, n)
+				}
+			}
+		}
+	}
+	if probeModel.IsSpecified() {
+		out.probeModel = nil
+		if !probeModel.IsNull() {
+			m := strings.TrimSpace(probeModel.MustGet())
+			if len(m) > 200 {
+				return out, badRequest("probe_model is too long")
+			}
+			if m != "" {
+				out.probeModel = &m
+			}
+		}
+	}
+	if probeInterval.IsSpecified() {
+		out.probeInterval = nil
+		if !probeInterval.IsNull() {
+			v := probeInterval.MustGet()
+			if v < 30 || v > 86400 {
+				return out, badRequest("probe_interval_seconds must be within 30..86400")
+			}
+			n := int32(v)
+			out.probeInterval = &n
+		}
+	}
+	return out, nil
+}
+
 // accountAudit is the audit form of an account (no secrets).
 func accountAudit(row sqlc.Account) map[string]any {
 	return map[string]any{"name": row.Name, "base_url": row.BaseUrl, "enabled": row.Enabled,
 		"watermark_5h_percent": row.Watermark5hPercent, "max_concurrency": row.MaxConcurrency, "note": row.Note,
-		"instance": row.Instance, "tier": row.Tier, "auth_index": row.AuthIndex}
+		"tier": row.Tier, "auth_index": row.AuthIndex, "manual_k": row.ManualK, "has_management_key": len(row.ManagementKeyEnc) > 0,
+		"exposed_models": row.ExposedModels, "probe_model": row.ProbeModel, "probe_interval_seconds": row.ProbeIntervalSeconds}
+}
+
+// sealOptional encrypts a secret; "" is stored as NULL.
+func (s *Server) sealOptional(v string) []byte {
+	if v == "" {
+		return nil
+	}
+	return s.Box.Seal(v)
 }
 
 // AdminCreateAccount implements POST /admin/accounts.
@@ -521,8 +653,8 @@ func (s *Server) AdminCreateAccount(ctx context.Context, req AdminCreateAccountR
 		return nil, badRequest("body required")
 	}
 	b := req.Body
-	if strings.TrimSpace(b.Name) == "" || b.BaseUrl == "" || b.CpaKey == "" || b.QuotaToken == "" {
-		return nil, badRequest("name, base_url, cpa_key and quota_token are required")
+	if strings.TrimSpace(b.Name) == "" || b.BaseUrl == "" || b.CpaKey == "" {
+		return nil, badRequest("name, base_url, cpa_key and tier are required")
 	}
 	wm := optFloat(b.Watermark5hPercent, nil)
 	conc, err := optInt32(b.MaxConcurrency, nil)
@@ -532,18 +664,26 @@ func (s *Server) AdminCreateAccount(ctx context.Context, req AdminCreateAccountR
 	if err := checkAccountNumbers(wm, conc); err != nil {
 		return nil, err
 	}
-	v := s.validateAccount(ctx, b.BaseUrl, b.CpaKey, b.QuotaToken)
+	tier := b.Tier
+	choices, err := s.resolveChoices(accountChoices{}, &tier, b.ManualK, b.ExposedModels, b.ProbeModel, b.ProbeIntervalSeconds)
+	if err != nil {
+		return nil, err
+	}
+	baseURL := strings.TrimRight(b.BaseUrl, "/")
+	mgmt := strings.TrimSpace(deref(b.ManagementKey, ""))
+	authIndex := strings.TrimSpace(deref(b.AuthIndex, ""))
+	id, _ := uuid.NewV7()
+	v := s.validateAccount(ctx, id, baseURL, b.CpaKey, mgmt, authIndex, "account_import")
 	if err := v.err(); err != nil {
 		return nil, err
 	}
-	acc := v.quota.Accounts[0]
-	id, _ := uuid.NewV7()
 	var row sqlc.Account
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		row, err = tx.Q.CreateAccount(ctx, sqlc.CreateAccountParams{ID: id, Name: strings.TrimSpace(b.Name),
-			BaseUrl: strings.TrimRight(b.BaseUrl, "/"), CpaKeyEnc: s.Box.Seal(b.CpaKey), QuotaTokenEnc: s.Box.Seal(b.QuotaToken),
+			BaseUrl: baseURL, CpaKeyEnc: s.Box.Seal(b.CpaKey), ManagementKeyEnc: s.sealOptional(mgmt),
 			Enabled: deref(b.Enabled, true), Watermark5hPercent: wm, MaxConcurrency: conc, Note: deref(b.Note, ""),
-			Instance: v.quota.Instance, Tier: v.quota.Tier, AuthIndex: acc.AuthIndex})
+			Tier: choices.tier, AuthIndex: v.authIndexOf(authIndex), ManualK: choices.manualK, ExposedModels: choices.exposedModels,
+			ProbeModel: choices.probeModel, ProbeIntervalSeconds: choices.probeInterval})
 		if err != nil {
 			return err
 		}
@@ -554,7 +694,11 @@ func (s *Server) AdminCreateAccount(ctx context.Context, req AdminCreateAccountR
 	}
 	s.storeValidation(ctx, row.ID, v)
 	s.reloadCatalog(ctx)
+	s.applyHealth(ctx, row.ID, v)
 	s.audit(ctx, "account.create", "account", row.ID.String(), nil, accountAudit(row))
+	if row, err = s.Store.Q.GetAccount(ctx, row.ID); err != nil {
+		return nil, mapDomainErr(err)
+	}
 	states := s.accountStates(ctx, row.ID)
 	return AdminCreateAccount201JSONResponse(s.accountOf(ctx, row, states[row.ID], time.Now().UTC())), nil
 }
@@ -573,17 +717,27 @@ func (s *Server) AdminUpdateAccount(ctx context.Context, req AdminUpdateAccountR
 	if err != nil {
 		return nil, err
 	}
-	quotaToken, err := s.Box.Open(before.QuotaTokenEnc)
-	if err != nil {
-		return nil, err
+	mgmt := ""
+	if len(before.ManagementKeyEnc) > 0 {
+		if mgmt, err = s.Box.Open(before.ManagementKeyEnc); err != nil {
+			return nil, err
+		}
 	}
 	if b.CpaKey != nil {
 		cpaKey = *b.CpaKey
 	}
-	if b.QuotaToken != nil {
-		quotaToken = *b.QuotaToken
+	if b.ManagementKey != nil {
+		mgmt = strings.TrimSpace(*b.ManagementKey)
+	}
+	authIndex := before.AuthIndex
+	if b.AuthIndex != nil {
+		authIndex = strings.TrimSpace(*b.AuthIndex)
 	}
 	baseURL := strings.TrimRight(deref(b.BaseUrl, before.BaseUrl), "/")
+	if baseURL != before.BaseUrl && b.AuthIndex == nil {
+		// Another CPA: its credential index is looked up again.
+		authIndex = ""
+	}
 	wm := optFloat(b.Watermark5hPercent, before.Watermark5hPercent)
 	conc, err := optInt32(b.MaxConcurrency, before.MaxConcurrency)
 	if err != nil {
@@ -592,17 +746,23 @@ func (s *Server) AdminUpdateAccount(ctx context.Context, req AdminUpdateAccountR
 	if err := checkAccountNumbers(wm, conc); err != nil {
 		return nil, err
 	}
-	v := s.validateAccount(ctx, baseURL, cpaKey, quotaToken)
+	choices, err := s.resolveChoices(accountChoices{tier: before.Tier, manualK: before.ManualK, exposedModels: before.ExposedModels,
+		probeModel: before.ProbeModel, probeInterval: before.ProbeIntervalSeconds}, b.Tier, b.ManualK, b.ExposedModels, b.ProbeModel,
+		b.ProbeIntervalSeconds)
+	if err != nil {
+		return nil, err
+	}
+	v := s.validateAccount(ctx, before.ID, baseURL, cpaKey, mgmt, authIndex, "account_update")
 	if err := v.err(); err != nil {
 		return nil, err
 	}
-	acc := v.quota.Accounts[0]
 	var after sqlc.Account
 	err = s.Store.InTx(ctx, func(tx *store.Tx) error {
 		after, err = tx.Q.UpdateAccount(ctx, sqlc.UpdateAccountParams{ID: before.ID, Name: strings.TrimSpace(deref(b.Name, before.Name)),
-			BaseUrl: baseURL, CpaKeyEnc: s.Box.Seal(cpaKey), QuotaTokenEnc: s.Box.Seal(quotaToken), Enabled: deref(b.Enabled, before.Enabled),
-			Watermark5hPercent: wm, MaxConcurrency: conc, Note: deref(b.Note, before.Note), Instance: v.quota.Instance,
-			Tier: v.quota.Tier, AuthIndex: acc.AuthIndex})
+			BaseUrl: baseURL, CpaKeyEnc: s.Box.Seal(cpaKey), ManagementKeyEnc: s.sealOptional(mgmt), Enabled: deref(b.Enabled, before.Enabled),
+			Watermark5hPercent: wm, MaxConcurrency: conc, Note: deref(b.Note, before.Note), Tier: choices.tier,
+			AuthIndex: v.authIndexOf(authIndex), ManualK: choices.manualK, ExposedModels: choices.exposedModels,
+			ProbeModel: choices.probeModel, ProbeIntervalSeconds: choices.probeInterval})
 		if err != nil {
 			return err
 		}
@@ -612,11 +772,18 @@ func (s *Server) AdminUpdateAccount(ctx context.Context, req AdminUpdateAccountR
 		return nil, mapDomainErr(err)
 	}
 	_ = s.St.ClearCooldown(ctx, after.ID)
+	if mgmt == "" && s.Health != nil {
+		s.Health.Forget(ctx, after.ID)
+	}
 	s.storeValidation(ctx, after.ID, v)
 	s.reloadCatalog(ctx)
+	s.applyHealth(ctx, after.ID, v)
 	diff := accountAudit(after)
-	diff["cpa_key_changed"], diff["quota_token_changed"] = b.CpaKey != nil, b.QuotaToken != nil
+	diff["cpa_key_changed"], diff["management_key_changed"] = b.CpaKey != nil, b.ManagementKey != nil
 	s.audit(ctx, "account.update", "account", after.ID.String(), accountAudit(before), diff)
+	if after, err = s.Store.Q.GetAccount(ctx, after.ID); err != nil {
+		return nil, mapDomainErr(err)
+	}
 	states := s.accountStates(ctx, after.ID)
 	return AdminUpdateAccount200JSONResponse(s.accountOf(ctx, after, states[after.ID], time.Now().UTC())), nil
 }
@@ -707,20 +874,22 @@ func (s *Server) AdminTestAccount(ctx context.Context, req AdminTestAccountReque
 	if err != nil {
 		return nil, err
 	}
-	quotaToken, err := s.Box.Open(row.QuotaTokenEnc)
-	if err != nil {
-		return nil, err
+	mgmt := ""
+	if len(row.ManagementKeyEnc) > 0 {
+		if mgmt, err = s.Box.Open(row.ManagementKeyEnc); err != nil {
+			return nil, err
+		}
 	}
-	v := s.validateAccount(ctx, row.BaseUrl, cpaKey, quotaToken)
+	v := s.validateAccount(ctx, row.ID, row.BaseUrl, cpaKey, mgmt, row.AuthIndex, "account_test")
 	if v.result.Ok {
 		err := s.Store.InTx(ctx, func(tx *store.Tx) error {
 			if err := tx.Q.ClearAccountError(ctx, row.ID); err != nil {
 				return err
 			}
-			acc := v.quota.Accounts[0]
-			if err := tx.Q.UpdateAccountQuotaInfo(ctx, sqlc.UpdateAccountQuotaInfoParams{ID: row.ID, Instance: v.quota.Instance,
-				Tier: v.quota.Tier, AuthIndex: acc.AuthIndex}); err != nil {
-				return err
+			if ai := v.authIndexOf(row.AuthIndex); ai != row.AuthIndex {
+				if err := tx.Q.SetAccountAuthIndex(ctx, sqlc.SetAccountAuthIndexParams{ID: row.ID, AuthIndex: ai}); err != nil {
+					return err
+				}
 			}
 			return tx.RoutingChanged(ctx)
 		})
@@ -730,6 +899,8 @@ func (s *Server) AdminTestAccount(ctx context.Context, req AdminTestAccountReque
 		_ = s.St.ClearCooldown(ctx, row.ID)
 		s.storeValidation(ctx, row.ID, v)
 		s.reloadCatalog(ctx)
+		// A confirmed credential problem marks the account again at once.
+		s.applyHealth(ctx, row.ID, v)
 	}
 	s.audit(ctx, "account.test", "account", row.ID.String(), nil, map[string]any{"ok": v.result.Ok})
 	return AdminTestAccount200JSONResponse(v.result), nil

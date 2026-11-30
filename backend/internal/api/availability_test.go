@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sketchain/oxalate-bridge/backend/internal/avail"
-	"github.com/sketchain/oxalate-bridge/backend/internal/cpaquota/cqsql"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
 	"github.com/sketchain/oxalate-bridge/backend/internal/settings"
 )
@@ -125,44 +124,4 @@ func TestPlanFiguresShortPeriodAndMultipleSubscriptions(t *testing.T) {
 	if p.Status != PlanAvailabilityStatusPendingAssignment || !p.FiveHour.IsNull() || !p.Period.IsNull() || !p.RemainingMicro.IsNull() || !p.AccountStatus.IsNull() {
 		t.Fatalf("pending %+v", p)
 	}
-}
-
-func TestMergeCostBuckets(t *testing.T) {
-	h := func(n int) time.Time { return tnow.Truncate(time.Hour).Add(time.Duration(n) * time.Hour) }
-	cpa := []cqRow{{h(0), 0.5, 2}, {h(2), 1.0, 1}}
-	ours := []ourRow{{h(1), 300_000, 1}, {h(2), 900_000, 1}}
-	got := MergeCostBuckets(toCQ(cpa), toOurs(ours))
-	if len(got) != 3 || got[0].CpaQuotaCostMicro != 500_000 || got[0].BridgeUpstreamCostMicro != 0 ||
-		got[1].CpaQuotaCostMicro != 0 || got[1].BridgeUpstreamCostMicro != 300_000 || got[1].DiffMicro != -300_000 ||
-		got[2].CpaQuotaCostMicro != 1_000_000 || got[2].BridgeUpstreamCostMicro != 900_000 || got[2].DiffMicro != 100_000 {
-		t.Fatalf("merge %+v", got)
-	}
-}
-
-type cqRow struct {
-	b   time.Time
-	usd float64
-	n   int64
-}
-
-type ourRow struct {
-	b     time.Time
-	micro int64
-	n     int64
-}
-
-func toCQ(rows []cqRow) []cqsql.CostByBucketRow {
-	out := make([]cqsql.CostByBucketRow, len(rows))
-	for i, r := range rows {
-		out[i] = cqsql.CostByBucketRow{Bucket: r.b, CostUsd: r.usd, Requests: r.n}
-	}
-	return out
-}
-
-func toOurs(rows []ourRow) []sqlc.AccountCostByBucketRow {
-	out := make([]sqlc.AccountCostByBucketRow, len(rows))
-	for i, r := range rows {
-		out[i] = sqlc.AccountCostByBucketRow{Bucket: r.b, UpstreamCostMicro: r.micro, Requests: r.n}
-	}
-	return out
 }

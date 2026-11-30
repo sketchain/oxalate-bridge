@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -264,15 +265,29 @@ func TestRetryCooldownAndAccountError(t *testing.T) {
 		t.Fatalf("429 cooldown %v", cd.Until)
 	}
 
-	// 401 on A: account marked error and no longer routed.
-	testutil.Must(t, app.St.ClearCooldown(ctx, accA))
-	e.cpaA.Push(fakecpa.Reply{Status: 401, Body: `{"error":"revoked"}`})
-	resp, _ = e.relay("/v1/messages", body, map[string]string{"X-Session-ID": "r4"})
-	if resp.StatusCode != 200 {
-		t.Fatalf("401 retry %d", resp.StatusCode)
-	}
-	if e.scalar("SELECT count(*) FROM accounts WHERE id = $1 AND error_status", accA) != 1 {
-		t.Fatal("account not marked error")
+	// One 401 on A (no management key) only cools it; a second one within
+	// ten minutes confirms the account problem: marked error, no longer
+	// routed.
+	for i, want := range []int64{0, 1} {
+		testutil.Must(t, app.St.ClearCooldown(ctx, accA))
+		e.cpaA.Push(fakecpa.Reply{Status: 401, Body: `{"error":"revoked"}`})
+		// A new session each time: the first one is now pinned to B.
+		resp, _ = e.relay("/v1/messages", body, map[string]string{"X-Session-ID": fmt.Sprintf("r4-%d", i)})
+		if resp.StatusCode != 200 {
+			t.Fatalf("401 retry %d", resp.StatusCode)
+		}
+		// The verdict is reached off the request path.
+		if want == 1 {
+			testutil.Eventually(t, 3*time.Second, func() bool {
+				return e.scalar("SELECT count(*) FROM accounts WHERE id = $1 AND error_status", accA) == 1
+			}, "second 401 marks the account")
+		} else {
+			time.Sleep(300 * time.Millisecond)
+		}
+		got := e.scalar("SELECT count(*) FROM accounts WHERE id = $1 AND error_status", accA)
+		if got != want {
+			t.Fatalf("401 #%d: account error %d, want %d", i+1, got, want)
+		}
 	}
 	testutil.Must(t, app.St.ClearCooldown(ctx, accA))
 	testutil.Must(t, app.Cat.ReloadDB(ctx))
@@ -294,7 +309,7 @@ func TestRetryCooldownAndAccountError(t *testing.T) {
 	_ = accB
 
 	e.persist()
-	if e.scalar("SELECT count(*) FROM request_logs WHERE retries = 1 AND status_code = 200") != 3 {
+	if e.scalar("SELECT count(*) FROM request_logs WHERE retries = 1 AND status_code = 200") != 4 { // 5xx, 429 and two 401s
 		t.Fatal("retries not logged")
 	}
 	if e.scalar("SELECT billed_micro FROM request_logs WHERE status_code = 503") != 0 {

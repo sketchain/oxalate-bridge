@@ -55,6 +55,30 @@ func (e AccountDisplayStatus) Valid() bool {
 	}
 }
 
+// Defines values for AccountHealthProblem.
+const (
+	Banned  AccountHealthProblem = "banned"
+	Empty   AccountHealthProblem = ""
+	Refresh AccountHealthProblem = "refresh"
+	SignIn  AccountHealthProblem = "sign_in"
+)
+
+// Valid indicates whether the value is a known member of the AccountHealthProblem enum.
+func (e AccountHealthProblem) Valid() bool {
+	switch e {
+	case Banned:
+		return true
+	case Empty:
+		return true
+	case Refresh:
+		return true
+	case SignIn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AccountRuntimeStatus.
 const (
 	AccountRuntimeStatusCooldown AccountRuntimeStatus = "cooldown"
@@ -175,24 +199,6 @@ func (e BalanceAdjustType) Valid() bool {
 	case Adjust:
 		return true
 	case Topup:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for CostCompareBucket.
-const (
-	CostCompareBucketDay  CostCompareBucket = "day"
-	CostCompareBucketHour CostCompareBucket = "hour"
-)
-
-// Valid indicates whether the value is a known member of the CostCompareBucket enum.
-func (e CostCompareBucket) Valid() bool {
-	switch e {
-	case CostCompareBucketDay:
-		return true
-	case CostCompareBucketHour:
 		return true
 	default:
 		return false
@@ -772,24 +778,6 @@ func (e Granularity) Valid() bool {
 	}
 }
 
-// Defines values for AdminGetAccountCostCompareParamsBucket.
-const (
-	AdminGetAccountCostCompareParamsBucketDay  AdminGetAccountCostCompareParamsBucket = "day"
-	AdminGetAccountCostCompareParamsBucketHour AdminGetAccountCostCompareParamsBucket = "hour"
-)
-
-// Valid indicates whether the value is a known member of the AdminGetAccountCostCompareParamsBucket enum.
-func (e AdminGetAccountCostCompareParamsBucket) Valid() bool {
-	switch e {
-	case AdminGetAccountCostCompareParamsBucketDay:
-		return true
-	case AdminGetAccountCostCompareParamsBucketHour:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for AdminGetAccountQuotaSeriesParamsWindow.
 const (
 	AdminGetAccountQuotaSeriesParamsWindowN5h AdminGetAccountQuotaSeriesParamsWindow = "5h"
@@ -891,50 +879,113 @@ func (e GetMyUsageSummaryParamsGranularity) Valid() bool {
 
 // Account defines model for Account.
 type Account struct {
-	AuthIndex string             `json:"auth_index"`
-	BaseUrl   string             `json:"base_url"`
-	CreatedAt time.Time          `json:"created_at"`
-	Enabled   bool               `json:"enabled"`
-	Id        openapi_types.UUID `json:"id"`
-	Instance  string             `json:"instance"`
+	// AuthIndex The CPA credential index the management API acts on; empty = the CPA's only
+	// Claude credential (filled in by the first management call).
+	AuthIndex string    `json:"auth_index"`
+	BaseUrl   string    `json:"base_url"`
+	CreatedAt time.Time `json:"created_at"`
+	Enabled   bool      `json:"enabled"`
 
-	// K k = week total ÷ 5-hour total. Taken from the account's /quota response (accounts[0].k);
-	// when the response has none, from the cpa-quota estimate's k. Null when neither is known.
-	K              nullable.Nullable[float64] `json:"k,omitempty"`
+	// ExposedModels The account's own exposed models; null = inherit the global `exposed_models`.
+	ExposedModels nullable.Nullable[[]string] `json:"exposed_models,omitempty"`
+
+	// ExposedModelsEffective The models the account may serve (own list, else global); empty = every model it serves.
+	ExposedModelsEffective []string `json:"exposed_models_effective"`
+
+	// HasManagementKey A CPA management key is stored (it is never returned).
+	HasManagementKey bool `json:"has_management_key"`
+
+	// Health Credential health from the last management API read; null without a management key or before the first read.
+	Health nullable.Nullable[AccountHealth] `json:"health,omitempty"`
+	Id     openapi_types.UUID               `json:"id"`
+
+	// K k = week total ÷ 5-hour total from the local estimate (manual k when set). Null when unknown.
+	K nullable.Nullable[float64] `json:"k,omitempty"`
+
+	// ManualK Overrides the estimated k when set.
+	ManualK        nullable.Nullable[float64] `json:"manual_k,omitempty"`
 	MaxConcurrency nullable.Nullable[int]     `json:"max_concurrency,omitempty"`
 	Name           string                     `json:"name"`
 	Note           string                     `json:"note"`
-	Runtime        AccountRuntime             `json:"runtime"`
+
+	// ProbeIntervalSeconds Own probe interval; null = inherit.
+	ProbeIntervalSeconds          nullable.Nullable[int] `json:"probe_interval_seconds,omitempty"`
+	ProbeIntervalSecondsEffective int                    `json:"probe_interval_seconds_effective"`
+
+	// ProbeModel Own probe model; null = inherit.
+	ProbeModel          nullable.Nullable[string] `json:"probe_model,omitempty"`
+	ProbeModelEffective string                    `json:"probe_model_effective"`
+	Runtime             AccountRuntime            `json:"runtime"`
 
 	// SoldUpstreamMicro sold_weekly_quota_micro ÷ plan multiplier, comparable with week_total_micro (the overcommit warning uses the same figures).
 	SoldUpstreamMicro int64 `json:"sold_upstream_micro"`
 
 	// SoldWeeklyQuotaMicro Σ weekly quota (user price) of the active and pending_assignment subscriptions bound to the account.
-	SoldWeeklyQuotaMicro        int64                      `json:"sold_weekly_quota_micro"`
+	SoldWeeklyQuotaMicro int64 `json:"sold_weekly_quota_micro"`
+
+	// Tier Subscription tier (an id of settings quota_estimator.tiers).
 	Tier                        string                     `json:"tier"`
 	UpdatedAt                   time.Time                  `json:"updated_at"`
 	Watermark5hPercent          nullable.Nullable[float64] `json:"watermark_5h_percent,omitempty"`
 	Watermark5hPercentEffective float64                    `json:"watermark_5h_percent_effective"`
 
-	// WeekTotalMicro The account's reported week total (week.total_usd, before the safety factor); null when unknown.
+	// WeekTotalMicro The account's estimated week total (week.total_usd, before the safety factor); null when unknown.
 	WeekTotalMicro nullable.Nullable[int64] `json:"week_total_micro,omitempty"`
 }
 
 // AccountCreate defines model for AccountCreate.
 type AccountCreate struct {
-	BaseUrl            string                     `json:"base_url"`
-	CpaKey             string                     `json:"cpa_key"`
-	Enabled            *bool                      `json:"enabled,omitempty"`
-	MaxConcurrency     nullable.Nullable[int]     `json:"max_concurrency,omitempty"`
-	Name               string                     `json:"name"`
-	Note               *string                    `json:"note,omitempty"`
-	QuotaToken         string                     `json:"quota_token"`
-	Watermark5hPercent nullable.Nullable[float64] `json:"watermark_5h_percent,omitempty"`
+	// AuthIndex Optional CPA credential index; empty = the CPA's only Claude credential.
+	AuthIndex     *string                     `json:"auth_index,omitempty"`
+	BaseUrl       string                      `json:"base_url"`
+	CpaKey        string                      `json:"cpa_key"`
+	Enabled       *bool                       `json:"enabled,omitempty"`
+	ExposedModels nullable.Nullable[[]string] `json:"exposed_models,omitempty"`
+
+	// ManagementKey Optional CPA management key (management.secret-key); stored encrypted.
+	ManagementKey        *string                    `json:"management_key,omitempty"`
+	ManualK              nullable.Nullable[float64] `json:"manual_k,omitempty"`
+	MaxConcurrency       nullable.Nullable[int]     `json:"max_concurrency,omitempty"`
+	Name                 string                     `json:"name"`
+	Note                 *string                    `json:"note,omitempty"`
+	ProbeIntervalSeconds nullable.Nullable[int]     `json:"probe_interval_seconds,omitempty"`
+	ProbeModel           nullable.Nullable[string]  `json:"probe_model,omitempty"`
+	Tier                 string                     `json:"tier"`
+	Watermark5hPercent   nullable.Nullable[float64] `json:"watermark_5h_percent,omitempty"`
 }
 
 // AccountDisplayStatus The single status to show for an account, by priority: error > disabled > cooldown >
 // five_hour_full / week_full (hard exhausted) > stale > penalized > normal.
 type AccountDisplayStatus string
+
+// AccountHealth A credential as the CPA management API reported it. `problem` is a confirmed account
+// problem (`sign_in`, `refresh`, `banned`; empty for none); `cooling` means CPA keeps the
+// credential out of rotation for now without one.
+type AccountHealth struct {
+	AuthIndex *string   `json:"auth_index,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+	Cooling   bool      `json:"cooling"`
+	Disabled  bool      `json:"disabled"`
+
+	// Error Why the management API could not be read; the other fields keep their last values.
+	Error          *string                      `json:"error,omitempty"`
+	Found          bool                         `json:"found"`
+	NextRetryAfter nullable.Nullable[time.Time] `json:"next_retry_after,omitempty"`
+	Problem        AccountHealthProblem         `json:"problem"`
+	QuotaBlocked   bool                         `json:"quota_blocked"`
+	RefreshError   nullable.Nullable[struct {
+		Code       string `json:"code"`
+		HttpStatus int    `json:"http_status"`
+		Message    string `json:"message"`
+	}] `json:"refresh_error,omitempty"`
+	RequiresSignIn bool    `json:"requires_sign_in"`
+	Status         *string `json:"status,omitempty"`
+	StatusMessage  *string `json:"status_message,omitempty"`
+	Unavailable    bool    `json:"unavailable"`
+}
+
+// AccountHealthProblem defines model for AccountHealth.Problem.
+type AccountHealthProblem string
 
 // AccountList defines model for AccountList.
 type AccountList struct {
@@ -942,6 +993,31 @@ type AccountList struct {
 
 	// Summary Accounts counted by `display_status` (each account in exactly one bucket) and the pooled figures.
 	Summary OverviewAccounts `json:"summary"`
+}
+
+// AccountProbe defines model for AccountProbe.
+type AccountProbe struct {
+	CreatedAt time.Time          `json:"created_at"`
+	Error     string             `json:"error"`
+	Id        openapi_types.UUID `json:"id"`
+	LatencyMs int                `json:"latency_ms"`
+	Model     string             `json:"model"`
+	Ok        bool               `json:"ok"`
+
+	// Released The probe succeeded and the bridge's cooldown was lifted.
+	Released bool `json:"released"`
+
+	// Skipped Why no probe was sent (only in a direct probe response).
+	Skipped    *string `json:"skipped,omitempty"`
+	StatusCode int     `json:"status_code"`
+
+	// Trigger What asked for it: manual, cpa_cooling, cpa_refusal.
+	Trigger string `json:"trigger"`
+}
+
+// AccountProbeList defines model for AccountProbeList.
+type AccountProbeList struct {
+	Items []AccountProbe `json:"items"`
 }
 
 // AccountRef defines model for AccountRef.
@@ -962,7 +1038,9 @@ type AccountRuntime struct {
 
 	// DisplayStatus The single status to show for an account, by priority: error > disabled > cooldown >
 	// five_hour_full / week_full (hard exhausted) > stale > penalized > normal.
-	DisplayStatus   AccountDisplayStatus           `json:"display_status"`
+	DisplayStatus AccountDisplayStatus `json:"display_status"`
+
+	// EstimatesLoaded The estimator has computed its first snapshot.
 	EstimatesLoaded *bool                          `json:"estimates_loaded,omitempty"`
 	FetchedAt       nullable.Nullable[time.Time]   `json:"fetched_at,omitempty"`
 	FiveHour        nullable.Nullable[QuotaWindow] `json:"five_hour,omitempty"`
@@ -972,10 +1050,12 @@ type AccountRuntime struct {
 	HardReason string `json:"hard_reason"`
 
 	// HeadroomMicro H_A = (week.remaining − S_A) − Σ reservations.
-	HeadroomMicro int64                        `json:"headroom_micro"`
-	LastError     *string                      `json:"last_error,omitempty"`
-	Models        []string                     `json:"models"`
-	ObservedAt    nullable.Nullable[time.Time] `json:"observed_at,omitempty"`
+	HeadroomMicro int64 `json:"headroom_micro"`
+
+	// LastError The estimator's last refresh error.
+	LastError  *string                      `json:"last_error,omitempty"`
+	Models     []string                     `json:"models"`
+	ObservedAt nullable.Nullable[time.Time] `json:"observed_at,omitempty"`
 
 	// Oversold H_A < 0 (plan reservations exceed what is left of the week).
 	Oversold bool `json:"oversold"`
@@ -989,12 +1069,12 @@ type AccountRuntime struct {
 	SpendSinceObservedMicro int64 `json:"spend_since_observed_micro"`
 	Stale                   bool  `json:"stale"`
 
-	// State cpa-quota account state: cold or estimated.
+	// State Estimator state of the account: cold or estimated.
 	State  *string              `json:"state,omitempty"`
 	Status AccountRuntimeStatus `json:"status"`
 
 	// StatusReason Raw detail behind `status_reason_code` (upstream error text, cooldown reason, last
-	// /quota error); may be empty. Not translated: show it only as a detail.
+	// estimator error); may be empty. Not translated: show it only as a detail.
 	StatusReason string `json:"status_reason"`
 
 	// StatusReasonCode Machine-readable reason for `display_status` (empty when there is none). Known codes:
@@ -1012,34 +1092,52 @@ type AccountRuntimeStatus string
 
 // AccountTestResult defines model for AccountTestResult.
 type AccountTestResult struct {
-	AuthIndex   *string   `json:"auth_index,omitempty"`
-	Instance    *string   `json:"instance,omitempty"`
-	Models      *[]string `json:"models,omitempty"`
-	ModelsError *string   `json:"models_error,omitempty"`
-	ModelsOk    bool      `json:"models_ok"`
-	Ok          bool      `json:"ok"`
-	QuotaError  *string   `json:"quota_error,omitempty"`
-	QuotaOk     bool      `json:"quota_ok"`
-	Tier        *string   `json:"tier,omitempty"`
+	// AuthIndex The credential index the management API reported.
+	AuthIndex *string `json:"auth_index,omitempty"`
+
+	// Health A credential as the CPA management API reported it. `problem` is a confirmed account
+	// problem (`sign_in`, `refresh`, `banned`; empty for none); `cooling` means CPA keeps the
+	// credential out of rotation for now without one.
+	Health *AccountHealth `json:"health,omitempty"`
+
+	// ManagementChecked A management key was given
+	ManagementChecked bool    `json:"management_checked"`
+	ManagementError   *string `json:"management_error,omitempty"`
+
+	// ManagementOk The management API listed the credential.
+	ManagementOk *bool     `json:"management_ok,omitempty"`
+	Models       *[]string `json:"models,omitempty"`
+	ModelsError  *string   `json:"models_error,omitempty"`
+	ModelsOk     bool      `json:"models_ok"`
+	Ok           bool      `json:"ok"`
 }
 
-// AccountUpdate Fields left out keep their value (secrets are never returned; omit them to keep them).
+// AccountUpdate Fields left out keep their value (secrets are never returned; omit them to keep
+// them). `management_key` = "" removes the management key. null on the nullable
+// fields clears the account's own value (inherit the global one).
 type AccountUpdate struct {
-	BaseUrl            *string                    `json:"base_url,omitempty"`
-	CpaKey             *string                    `json:"cpa_key,omitempty"`
-	Enabled            *bool                      `json:"enabled,omitempty"`
-	MaxConcurrency     nullable.Nullable[int]     `json:"max_concurrency,omitempty"`
-	Name               *string                    `json:"name,omitempty"`
-	Note               *string                    `json:"note,omitempty"`
-	QuotaToken         *string                    `json:"quota_token,omitempty"`
-	Watermark5hPercent nullable.Nullable[float64] `json:"watermark_5h_percent,omitempty"`
+	AuthIndex            *string                     `json:"auth_index,omitempty"`
+	BaseUrl              *string                     `json:"base_url,omitempty"`
+	CpaKey               *string                     `json:"cpa_key,omitempty"`
+	Enabled              *bool                       `json:"enabled,omitempty"`
+	ExposedModels        nullable.Nullable[[]string] `json:"exposed_models,omitempty"`
+	ManagementKey        *string                     `json:"management_key,omitempty"`
+	ManualK              nullable.Nullable[float64]  `json:"manual_k,omitempty"`
+	MaxConcurrency       nullable.Nullable[int]      `json:"max_concurrency,omitempty"`
+	Name                 *string                     `json:"name,omitempty"`
+	Note                 *string                     `json:"note,omitempty"`
+	ProbeIntervalSeconds nullable.Nullable[int]      `json:"probe_interval_seconds,omitempty"`
+	ProbeModel           nullable.Nullable[string]   `json:"probe_model,omitempty"`
+	Tier                 *string                     `json:"tier,omitempty"`
+	Watermark5hPercent   nullable.Nullable[float64]  `json:"watermark_5h_percent,omitempty"`
 }
 
 // AccountValidateRequest defines model for AccountValidateRequest.
 type AccountValidateRequest struct {
-	BaseUrl    string `json:"base_url"`
-	CpaKey     string `json:"cpa_key"`
-	QuotaToken string `json:"quota_token"`
+	AuthIndex     *string `json:"auth_index,omitempty"`
+	BaseUrl       string  `json:"base_url"`
+	CpaKey        string  `json:"cpa_key"`
+	ManagementKey *string `json:"management_key,omitempty"`
 }
 
 // AdminOverview defines model for AdminOverview.
@@ -1553,67 +1651,6 @@ type ChangePasswordRequest struct {
 	OldPassword string `json:"old_password"`
 }
 
-// CostCompare defines model for CostCompare.
-type CostCompare struct {
-	BridgeTotalMicro   int64             `json:"bridge_total_micro"`
-	Bucket             CostCompareBucket `json:"bucket"`
-	CpaQuotaTotalMicro int64             `json:"cpa_quota_total_micro"`
-	DiffMicro          int64             `json:"diff_micro"`
-	From               time.Time         `json:"from"`
-	Items              []CostCompareRow  `json:"items"`
-	To                 time.Time         `json:"to"`
-}
-
-// CostCompareBucket defines model for CostCompare.Bucket.
-type CostCompareBucket string
-
-// CostCompareRow defines model for CostCompareRow.
-type CostCompareRow struct {
-	BridgeRequests          int64     `json:"bridge_requests"`
-	BridgeUpstreamCostMicro int64     `json:"bridge_upstream_cost_micro"`
-	Bucket                  time.Time `json:"bucket"`
-
-	// CpaQuotaCostMicro Σ cost_usd of complete-accounting requests
-	CpaQuotaCostMicro int64 `json:"cpa_quota_cost_micro"`
-
-	// CpaQuotaRequests Number of complete-accounting requests.
-	CpaQuotaRequests int64 `json:"cpa_quota_requests"`
-
-	// DiffMicro cpa_quota_cost_micro − bridge_upstream_cost_micro.
-	DiffMicro int64 `json:"diff_micro"`
-}
-
-// CpaQuotaEstimate A row of cpa-quota's `estimates` table (schema version 1, cpa-quota v0.1.0), unchanged.
-type CpaQuotaEstimate struct {
-	AuthIndex   string `json:"auth_index"`
-	Basis       string `json:"basis"`
-	CleanBlocks int    `json:"clean_blocks"`
-
-	// Detail The full quota-endpoint account object as cpa-quota stored it.
-	Detail               json.RawMessage              `json:"detail"`
-	EstimatedAt          time.Time                    `json:"estimated_at"`
-	ExcludedSegments     int                          `json:"excluded_segments"`
-	FiveHourTotalUsd     float64                      `json:"five_hour_total_usd"`
-	Instance             string                       `json:"instance"`
-	K                    nullable.Nullable[float64]   `json:"k,omitempty"`
-	KSource              string                       `json:"k_source"`
-	ObservedAt           nullable.Nullable[time.Time] `json:"observed_at,omitempty"`
-	Ratio                float64                      `json:"ratio"`
-	RemainingFiveHourUsd float64                      `json:"remaining_five_hour_usd"`
-	RemainingWeekUsd     float64                      `json:"remaining_week_usd"`
-	Reset5h              nullable.Nullable[time.Time] `json:"reset_5h,omitempty"`
-	Reset7d              nullable.Nullable[time.Time] `json:"reset_7d,omitempty"`
-	SafetyFactor         float64                      `json:"safety_factor"`
-	Segments             int                          `json:"segments"`
-	State                string                       `json:"state"`
-	Tier                 string                       `json:"tier"`
-	TotalBlocks          int                          `json:"total_blocks"`
-	TotalsFrom           string                       `json:"totals_from"`
-	Used5h               float64                      `json:"used_5h"`
-	Used7d               float64                      `json:"used_7d"`
-	WeeklyTotalUsd       float64                      `json:"weekly_total_usd"`
-}
-
 // DurationUnit defines model for DurationUnit.
 type DurationUnit string
 
@@ -1629,7 +1666,7 @@ type Error struct {
 		// forbidden, csrf_header_missing, not_found, conflict,
 		// rate_limited, insufficient_balance, invalid_state,
 		// upstream_validation_failed, unsupported_subscription,
-		// account_has_subscriptions, cpa_quota_unavailable, redeem_code_invalid,
+		// account_has_subscriptions, no_management_key, redeem_code_invalid,
 		// redeem_code_used, redeem_code_void, redeem_code_expired, redeem_locked,
 		// admin_token_invalid, admin_token_expired, admin_token_revoked,
 		// admin_token_ip_denied, admin_token_read_only, admin_token_forbidden,
@@ -1860,6 +1897,25 @@ type LocaleUpdate struct {
 type LoginRequest struct {
 	Password string `json:"password"`
 	Username string `json:"username"`
+}
+
+// ManagementKeyUse defines model for ManagementKeyUse.
+type ManagementKeyUse struct {
+	CreatedAt  time.Time                             `json:"created_at"`
+	Error      string                                `json:"error"`
+	Id         openapi_types.UUID                    `json:"id"`
+	Method     string                                `json:"method"`
+	OperatorId nullable.Nullable[openapi_types.UUID] `json:"operator_id,omitempty"`
+	Path       string                                `json:"path"`
+	Reason     string                                `json:"reason"`
+
+	// StatusCode HTTP status; 0 when no answer arrived.
+	StatusCode int `json:"status_code"`
+}
+
+// ManagementKeyUseList defines model for ManagementKeyUseList.
+type ManagementKeyUseList struct {
+	Items []ManagementKeyUse `json:"items"`
 }
 
 // Me defines model for Me.
@@ -2343,6 +2399,84 @@ type PushTestResult struct {
 	Devices int `json:"devices"`
 }
 
+// QuotaCalibration One calibration run (internal shape of the estimator; `auth_index` is the account id).
+type QuotaCalibration = json.RawMessage
+
+// QuotaCalibrationList defines model for QuotaCalibrationList.
+type QuotaCalibrationList struct {
+	Items []QuotaCalibration `json:"items"`
+}
+
+// QuotaCalibrationStart defines model for QuotaCalibrationStart.
+type QuotaCalibrationStart struct {
+	AccountId openapi_types.UUID `json:"account_id"`
+	ItemId    string             `json:"item_id"`
+}
+
+// QuotaEstimate An account's local quota estimate.
+type QuotaEstimate struct {
+	AccountId       openapi_types.UUID `json:"account_id"`
+	Basis           string             `json:"basis"`
+	CleanBlocks     int                `json:"clean_blocks"`
+	ColdStartBlocks int                `json:"cold_start_blocks"`
+
+	// Detail The estimator's full account object (forecasts, model weights; internal shape).
+	Detail      json.RawMessage `json:"detail"`
+	EstimatedAt time.Time       `json:"estimated_at"`
+
+	// Excluded Cost left out of the segments. `unpriced_models` lists models without a price (their segments are voided).
+	Excluded         QuotaExcludedCost          `json:"excluded"`
+	ExcludedSegments int                        `json:"excluded_segments"`
+	FiveHourTotalUsd float64                    `json:"five_hour_total_usd"`
+	K                nullable.Nullable[float64] `json:"k,omitempty"`
+
+	// KAuto The estimated k
+	KAuto                nullable.Nullable[float64]   `json:"k_auto,omitempty"`
+	KSource              string                       `json:"k_source"`
+	ObservedAt           nullable.Nullable[time.Time] `json:"observed_at,omitempty"`
+	Ratio                float64                      `json:"ratio"`
+	RemainingFiveHourUsd float64                      `json:"remaining_five_hour_usd"`
+	RemainingWeekUsd     float64                      `json:"remaining_week_usd"`
+	Reset5h              nullable.Nullable[time.Time] `json:"reset_5h,omitempty"`
+	Reset7d              nullable.Nullable[time.Time] `json:"reset_7d,omitempty"`
+	SafetyFactor         float64                      `json:"safety_factor"`
+	Segments             int                          `json:"segments"`
+	State                string                       `json:"state"`
+	Tier                 string                       `json:"tier"`
+	TotalBlocks          int                          `json:"total_blocks"`
+	TotalsFrom           string                       `json:"totals_from"`
+	Used5h               float64                      `json:"used_5h"`
+	Used7d               float64                      `json:"used_7d"`
+
+	// VoidedSegments Segments voided because a request in them had no computable cost.
+	VoidedSegments int     `json:"voided_segments"`
+	WeeklyTotalUsd float64 `json:"weekly_total_usd"`
+}
+
+// QuotaEstimatorSettings The quota estimator's parameters, subscription tiers and model multipliers (the
+// ported ccbilling settings). A patch replaces the whole object.
+type QuotaEstimatorSettings struct {
+	// Params Estimation parameters (window_percent, safety_factor, cold_start_blocks, ...).
+	Params map[string]interface{} `json:"params"`
+	Tiers  []struct {
+		Id        string                     `json:"id"`
+		K         nullable.Nullable[float64] `json:"k,omitempty"`
+		Name      string                     `json:"name"`
+		WeeklyUsd float64                    `json:"weekly_usd"`
+	} `json:"tiers"`
+
+	// Weights Model quota multipliers: enabled, items (id, name, models, manual_multiplier), thresholds.
+	Weights map[string]interface{} `json:"weights"`
+}
+
+// QuotaExcludedCost Cost left out of the segments. `unpriced_models` lists models without a price (their segments are voided).
+type QuotaExcludedCost struct {
+	Requests       map[string]int64   `json:"requests"`
+	UnpricedModels map[string]int64   `json:"unpriced_models"`
+	Usd            map[string]float64 `json:"usd"`
+	VoidedSegments map[string]int64   `json:"voided_segments"`
+}
+
 // QuotaPoint defines model for QuotaPoint.
 type QuotaPoint struct {
 	At          time.Time                    `json:"at"`
@@ -2369,6 +2503,13 @@ type QuotaSeries struct {
 
 // QuotaSeriesWindow defines model for QuotaSeries.Window.
 type QuotaSeriesWindow string
+
+// QuotaWeights The stored model weight estimate (internal shape of the estimator).
+type QuotaWeights struct {
+	// Stored False before the estimator stored any.
+	Stored  bool            `json:"stored"`
+	Weights json.RawMessage `json:"weights"`
+}
 
 // QuotaWindow defines model for QuotaWindow.
 type QuotaWindow struct {
@@ -2631,14 +2772,20 @@ type SafeguardEventPage struct {
 // Settings defines model for Settings.
 type Settings struct {
 	// AdminTokenPerMinute Requests per admin API token per minute (default 120).
-	AdminTokenPerMinute       int   `json:"admin_token_per_minute"`
-	AutoRenewLeadHours        int   `json:"auto_renew_lead_hours"`
-	Cooldown429DefaultSeconds int   `json:"cooldown_429_default_seconds"`
-	Cooldown5xxSeconds        int   `json:"cooldown_5xx_seconds"`
-	DefaultUserConcurrency    int   `json:"default_user_concurrency"`
-	HoldCapMicro              int64 `json:"hold_cap_micro"`
-	HoldDefaultMaxTokens      int64 `json:"hold_default_max_tokens"`
-	MaxRetries                int   `json:"max_retries"`
+	AdminTokenPerMinute       int `json:"admin_token_per_minute"`
+	AutoRenewLeadHours        int `json:"auto_renew_lead_hours"`
+	Cooldown429DefaultSeconds int `json:"cooldown_429_default_seconds"`
+	Cooldown5xxSeconds        int `json:"cooldown_5xx_seconds"`
+
+	// CredentialPollSeconds How often credentials are read from the CPA management API (default 60).
+	CredentialPollSeconds  int `json:"credential_poll_seconds"`
+	DefaultUserConcurrency int `json:"default_user_concurrency"`
+
+	// ExposedModels Models offered to users (normalized names); empty = every served model. Accounts may narrow it.
+	ExposedModels        []string `json:"exposed_models"`
+	HoldCapMicro         int64    `json:"hold_cap_micro"`
+	HoldDefaultMaxTokens int64    `json:"hold_default_max_tokens"`
+	MaxRetries           int      `json:"max_retries"`
 
 	// ModelMultipliers Normalized model name -> multiplier (default 1).
 	ModelMultipliers  map[string]float64 `json:"model_multipliers"`
@@ -2646,12 +2793,24 @@ type Settings struct {
 	PriceRefreshHours int                `json:"price_refresh_hours"`
 	PriceUrl          string             `json:"price_url"`
 
+	// ProbeIntervalSeconds Least time between two automatic probes of an account (default 300).
+	ProbeIntervalSeconds int `json:"probe_interval_seconds"`
+
+	// ProbeModel Model of availability probes (default claude-sonnet-5-5); accounts may override.
+	ProbeModel string `json:"probe_model"`
+
 	// PublicQueryIpPerMinute GET /public/key-usage per client IP per minute (default 30).
 	PublicQueryIpPerMinute int `json:"public_query_ip_per_minute"`
 
 	// PublicQueryKeyPerMinute GET /public/key-usage per key per minute (default 30).
 	PublicQueryKeyPerMinute int `json:"public_query_key_per_minute"`
-	QuotaPollSeconds        int `json:"quota_poll_seconds"`
+
+	// QuotaEstimator The quota estimator's parameters, subscription tiers and model multipliers (the
+	// ported ccbilling settings). A patch replaces the whole object.
+	QuotaEstimator QuotaEstimatorSettings `json:"quota_estimator"`
+
+	// QuotaRefreshSeconds How often the leader folds new requests into the estimates (default 15).
+	QuotaRefreshSeconds int `json:"quota_refresh_seconds"`
 
 	// RelayErrorLocale Language of error.message in relay (/v1) answers (default zh-CN); error.code and error.type are never localized.
 	RelayErrorLocale SettingsRelayErrorLocale `json:"relay_error_locale"`
@@ -2691,21 +2850,39 @@ type SettingsRelayErrorLocale string
 
 // SettingsPatch Any subset of Settings.
 type SettingsPatch struct {
-	AdminTokenPerMinute        *int                           `json:"admin_token_per_minute,omitempty"`
-	AutoRenewLeadHours         *int                           `json:"auto_renew_lead_hours,omitempty"`
-	Cooldown429DefaultSeconds  *int                           `json:"cooldown_429_default_seconds,omitempty"`
-	Cooldown5xxSeconds         *int                           `json:"cooldown_5xx_seconds,omitempty"`
-	DefaultUserConcurrency     *int                           `json:"default_user_concurrency,omitempty"`
-	HoldCapMicro               *int64                         `json:"hold_cap_micro,omitempty"`
-	HoldDefaultMaxTokens       *int64                         `json:"hold_default_max_tokens,omitempty"`
-	MaxRetries                 *int                           `json:"max_retries,omitempty"`
-	ModelMultipliers           *map[string]float64            `json:"model_multipliers,omitempty"`
-	ModelsPollMinutes          *int                           `json:"models_poll_minutes,omitempty"`
-	PriceRefreshHours          *int                           `json:"price_refresh_hours,omitempty"`
-	PriceUrl                   *string                        `json:"price_url,omitempty"`
-	PublicQueryIpPerMinute     *int                           `json:"public_query_ip_per_minute,omitempty"`
-	PublicQueryKeyPerMinute    *int                           `json:"public_query_key_per_minute,omitempty"`
-	QuotaPollSeconds           *int                           `json:"quota_poll_seconds,omitempty"`
+	AdminTokenPerMinute       *int `json:"admin_token_per_minute,omitempty"`
+	AutoRenewLeadHours        *int `json:"auto_renew_lead_hours,omitempty"`
+	Cooldown429DefaultSeconds *int `json:"cooldown_429_default_seconds,omitempty"`
+	Cooldown5xxSeconds        *int `json:"cooldown_5xx_seconds,omitempty"`
+
+	// CredentialPollSeconds How often credentials are read from the CPA management API (default 60).
+	CredentialPollSeconds  *int `json:"credential_poll_seconds,omitempty"`
+	DefaultUserConcurrency *int `json:"default_user_concurrency,omitempty"`
+
+	// ExposedModels Models offered to users (normalized names); empty = every served model. Accounts may narrow it.
+	ExposedModels        *[]string           `json:"exposed_models,omitempty"`
+	HoldCapMicro         *int64              `json:"hold_cap_micro,omitempty"`
+	HoldDefaultMaxTokens *int64              `json:"hold_default_max_tokens,omitempty"`
+	MaxRetries           *int                `json:"max_retries,omitempty"`
+	ModelMultipliers     *map[string]float64 `json:"model_multipliers,omitempty"`
+	ModelsPollMinutes    *int                `json:"models_poll_minutes,omitempty"`
+	PriceRefreshHours    *int                `json:"price_refresh_hours,omitempty"`
+	PriceUrl             *string             `json:"price_url,omitempty"`
+
+	// ProbeIntervalSeconds Least time between two automatic probes of an account (default 300).
+	ProbeIntervalSeconds *int `json:"probe_interval_seconds,omitempty"`
+
+	// ProbeModel Model of availability probes (default claude-sonnet-5-5); accounts may override.
+	ProbeModel              *string `json:"probe_model,omitempty"`
+	PublicQueryIpPerMinute  *int    `json:"public_query_ip_per_minute,omitempty"`
+	PublicQueryKeyPerMinute *int    `json:"public_query_key_per_minute,omitempty"`
+
+	// QuotaEstimator The quota estimator's parameters, subscription tiers and model multipliers (the
+	// ported ccbilling settings). A patch replaces the whole object.
+	QuotaEstimator *QuotaEstimatorSettings `json:"quota_estimator,omitempty"`
+
+	// QuotaRefreshSeconds How often the leader folds new requests into the estimates (default 15).
+	QuotaRefreshSeconds        *int                           `json:"quota_refresh_seconds,omitempty"`
 	RelayErrorLocale           *SettingsPatchRelayErrorLocale `json:"relay_error_locale,omitempty"`
 	SafeguardDefaultAllowance  *int                           `json:"safeguard_default_allowance,omitempty"`
 	SafeguardDefaultResetCards *int                           `json:"safeguard_default_reset_cards,omitempty"`
@@ -2845,6 +3022,9 @@ type AppealId = openapi_types.UUID
 // BlockHash defines model for BlockHash.
 type BlockHash = string
 
+// CalibrationId defines model for CalibrationId.
+type CalibrationId = int64
+
 // Cursor defines model for Cursor.
 type Cursor = string
 
@@ -2899,20 +3079,20 @@ type UserId = openapi_types.UUID
 // UserIdFilter defines model for UserIdFilter.
 type UserIdFilter = openapi_types.UUID
 
-// AdminGetAccountCostCompareParams defines parameters for AdminGetAccountCostCompare.
-type AdminGetAccountCostCompareParams struct {
-	From   FromRequired                            `form:"from" json:"from"`
-	To     ToRequired                              `form:"to" json:"to"`
-	Bucket *AdminGetAccountCostCompareParamsBucket `form:"bucket,omitempty" json:"bucket,omitempty"`
-}
-
-// AdminGetAccountCostCompareParamsBucket defines parameters for AdminGetAccountCostCompare.
-type AdminGetAccountCostCompareParamsBucket string
-
 // AdminGetAccountKTrendParams defines parameters for AdminGetAccountKTrend.
 type AdminGetAccountKTrendParams struct {
 	// Days Days back from today (UTC), today included.
 	Days *int `form:"days,omitempty" json:"days,omitempty"`
+}
+
+// AdminListManagementKeyUsesParams defines parameters for AdminListManagementKeyUses.
+type AdminListManagementKeyUsesParams struct {
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// AdminListAccountProbesParams defines parameters for AdminListAccountProbes.
+type AdminListAccountProbesParams struct {
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // AdminGetAccountQuotaSeriesParams defines parameters for AdminGetAccountQuotaSeries.
@@ -3137,6 +3317,9 @@ type AdminCreatePlanJSONRequestBody = PlanInput
 // AdminUpdatePlanJSONRequestBody defines body for AdminUpdatePlan for application/json ContentType.
 type AdminUpdatePlanJSONRequestBody = PlanInput
 
+// AdminStartQuotaCalibrationJSONRequestBody defines body for AdminStartQuotaCalibration for application/json ContentType.
+type AdminStartQuotaCalibrationJSONRequestBody = QuotaCalibrationStart
+
 // AdminCreateRedeemBatchJSONRequestBody defines body for AdminCreateRedeemBatch for application/json ContentType.
 type AdminCreateRedeemBatchJSONRequestBody = RedeemBatchCreate
 
@@ -3208,7 +3391,7 @@ type ServerInterface interface {
 
 	// (GET /admin/accounts)
 	AdminListAccounts(w http.ResponseWriter, r *http.Request)
-	// AdminCreateAccount Import an account. /quota and /v1/models must both succeed before it is saved.
+	// AdminCreateAccount Import an account. /v1/models (and the management API when a management key is given) must succeed before it is saved.
 	// (POST /admin/accounts)
 	AdminCreateAccount(w http.ResponseWriter, r *http.Request)
 	// AdminValidateAccount Check a connection without saving anything (the import dialog's first step).
@@ -3223,22 +3406,31 @@ type ServerInterface interface {
 	// AdminUpdateAccount Edit an account. The edited connection is validated like an import; saving clears the error state.
 	// (PATCH /admin/accounts/{accountId})
 	AdminUpdateAccount(w http.ResponseWriter, r *http.Request, accountId AccountId)
-	// AdminGetAccountCostCompare Upstream cost per time bucket as seen by cpa-quota and by this bridge.
-	// (GET /admin/accounts/{accountId}/cost-compare)
-	AdminGetAccountCostCompare(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountCostCompareParams)
+	// AdminCheckAccountCredential Read the account's credential health from the CPA management API now and act on it.
+	// (POST /admin/accounts/{accountId}/credential-check)
+	AdminCheckAccountCredential(w http.ResponseWriter, r *http.Request, accountId AccountId)
 	// AdminSetAccountEnabled Enable or disable; enabling also clears the error state.
 	// (PUT /admin/accounts/{accountId}/enabled)
 	AdminSetAccountEnabled(w http.ResponseWriter, r *http.Request, accountId AccountId)
-	// AdminGetAccountEstimate The account's row of the cpa-quota `estimates` table (read only).
+	// AdminGetAccountEstimate The account's latest local quota estimate.
 	// (GET /admin/accounts/{accountId}/estimate)
 	AdminGetAccountEstimate(w http.ResponseWriter, r *http.Request, accountId AccountId)
-	// AdminGetAccountKTrend Rows of the cpa-quota `k_trend_daily` table for the account (read only).
+	// AdminGetAccountKTrend The account's daily k trend from the local estimator.
 	// (GET /admin/accounts/{accountId}/k-trend)
 	AdminGetAccountKTrend(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountKTrendParams)
-	// AdminGetAccountQuotaSeries Reported utilization of one window over time (cpa-quota `quota_report_windows`, read only).
+	// AdminListManagementKeyUses Every call made with the account's management key, newest first (kept 30 days).
+	// (GET /admin/accounts/{accountId}/management-uses)
+	AdminListManagementKeyUses(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminListManagementKeyUsesParams)
+	// AdminProbeAccount Send one probe request with the account's probe model now.
+	// (POST /admin/accounts/{accountId}/probe)
+	AdminProbeAccount(w http.ResponseWriter, r *http.Request, accountId AccountId)
+	// AdminListAccountProbes The account's latest probes, newest first (kept 30 days).
+	// (GET /admin/accounts/{accountId}/probes)
+	AdminListAccountProbes(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminListAccountProbesParams)
+	// AdminGetAccountQuotaSeries Reported utilization of one window over time (from the unified headers the bridge recorded).
 	// (GET /admin/accounts/{accountId}/quota-series)
 	AdminGetAccountQuotaSeries(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountQuotaSeriesParams)
-	// AdminTestAccount Call /quota and /v1/models now; a full pass clears the error state and cooldown.
+	// AdminTestAccount Call /v1/models (and the management API when the account has a key) now; a full pass clears the error state and cooldown.
 	// (POST /admin/accounts/{accountId}/test)
 	AdminTestAccount(w http.ResponseWriter, r *http.Request, accountId AccountId)
 
@@ -3307,6 +3499,24 @@ type ServerInterface interface {
 
 	// (POST /admin/prices/refresh)
 	AdminRefreshPrices(w http.ResponseWriter, r *http.Request)
+	// AdminListQuotaCalibrations Every model calibration run, newest first.
+	// (GET /admin/quota/calibrations)
+	AdminListQuotaCalibrations(w http.ResponseWriter, r *http.Request)
+	// AdminStartQuotaCalibration Start calibrating a model test item (settings quota_estimator.weights.items) on an account.
+	// (POST /admin/quota/calibrations)
+	AdminStartQuotaCalibration(w http.ResponseWriter, r *http.Request)
+	// AdminDeleteQuotaCalibration Delete a calibration and its result.
+	// (DELETE /admin/quota/calibrations/{calibrationId})
+	AdminDeleteQuotaCalibration(w http.ResponseWriter, r *http.Request, calibrationId CalibrationId)
+	// AdminStopQuotaCalibration End a running calibration.
+	// (POST /admin/quota/calibrations/{calibrationId}/stop)
+	AdminStopQuotaCalibration(w http.ResponseWriter, r *http.Request, calibrationId CalibrationId)
+	// AdminRebuildQuota Discard the estimator's segments and k evidence and rebuild them from the retained history.
+	// (POST /admin/quota/rebuild)
+	AdminRebuildQuota(w http.ResponseWriter, r *http.Request)
+	// AdminGetQuotaWeights The model quota multipliers, pooled over every account.
+	// (GET /admin/quota/weights)
+	AdminGetQuotaWeights(w http.ResponseWriter, r *http.Request)
 	// AdminRunReconcile Run the ledger / balance / charge reconciliation now.
 	// (POST /admin/reconcile)
 	AdminRunReconcile(w http.ResponseWriter, r *http.Request)
@@ -3543,7 +3753,7 @@ func (_ Unimplemented) AdminListAccounts(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AdminCreateAccount Import an account. /quota and /v1/models must both succeed before it is saved.
+// AdminCreateAccount Import an account. /v1/models (and the management API when a management key is given) must succeed before it is saved.
 // (POST /admin/accounts)
 func (_ Unimplemented) AdminCreateAccount(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -3572,9 +3782,9 @@ func (_ Unimplemented) AdminUpdateAccount(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AdminGetAccountCostCompare Upstream cost per time bucket as seen by cpa-quota and by this bridge.
-// (GET /admin/accounts/{accountId}/cost-compare)
-func (_ Unimplemented) AdminGetAccountCostCompare(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountCostCompareParams) {
+// AdminCheckAccountCredential Read the account's credential health from the CPA management API now and act on it.
+// (POST /admin/accounts/{accountId}/credential-check)
+func (_ Unimplemented) AdminCheckAccountCredential(w http.ResponseWriter, r *http.Request, accountId AccountId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3584,25 +3794,43 @@ func (_ Unimplemented) AdminSetAccountEnabled(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AdminGetAccountEstimate The account's row of the cpa-quota `estimates` table (read only).
+// AdminGetAccountEstimate The account's latest local quota estimate.
 // (GET /admin/accounts/{accountId}/estimate)
 func (_ Unimplemented) AdminGetAccountEstimate(w http.ResponseWriter, r *http.Request, accountId AccountId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AdminGetAccountKTrend Rows of the cpa-quota `k_trend_daily` table for the account (read only).
+// AdminGetAccountKTrend The account's daily k trend from the local estimator.
 // (GET /admin/accounts/{accountId}/k-trend)
 func (_ Unimplemented) AdminGetAccountKTrend(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountKTrendParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AdminGetAccountQuotaSeries Reported utilization of one window over time (cpa-quota `quota_report_windows`, read only).
+// AdminListManagementKeyUses Every call made with the account's management key, newest first (kept 30 days).
+// (GET /admin/accounts/{accountId}/management-uses)
+func (_ Unimplemented) AdminListManagementKeyUses(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminListManagementKeyUsesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminProbeAccount Send one probe request with the account's probe model now.
+// (POST /admin/accounts/{accountId}/probe)
+func (_ Unimplemented) AdminProbeAccount(w http.ResponseWriter, r *http.Request, accountId AccountId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminListAccountProbes The account's latest probes, newest first (kept 30 days).
+// (GET /admin/accounts/{accountId}/probes)
+func (_ Unimplemented) AdminListAccountProbes(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminListAccountProbesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminGetAccountQuotaSeries Reported utilization of one window over time (from the unified headers the bridge recorded).
 // (GET /admin/accounts/{accountId}/quota-series)
 func (_ Unimplemented) AdminGetAccountQuotaSeries(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountQuotaSeriesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AdminTestAccount Call /quota and /v1/models now; a full pass clears the error state and cooldown.
+// AdminTestAccount Call /v1/models (and the management API when the account has a key) now; a full pass clears the error state and cooldown.
 // (POST /admin/accounts/{accountId}/test)
 func (_ Unimplemented) AdminTestAccount(w http.ResponseWriter, r *http.Request, accountId AccountId) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -3720,6 +3948,42 @@ func (_ Unimplemented) AdminGetPrices(w http.ResponseWriter, r *http.Request) {
 
 // (POST /admin/prices/refresh)
 func (_ Unimplemented) AdminRefreshPrices(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminListQuotaCalibrations Every model calibration run, newest first.
+// (GET /admin/quota/calibrations)
+func (_ Unimplemented) AdminListQuotaCalibrations(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminStartQuotaCalibration Start calibrating a model test item (settings quota_estimator.weights.items) on an account.
+// (POST /admin/quota/calibrations)
+func (_ Unimplemented) AdminStartQuotaCalibration(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminDeleteQuotaCalibration Delete a calibration and its result.
+// (DELETE /admin/quota/calibrations/{calibrationId})
+func (_ Unimplemented) AdminDeleteQuotaCalibration(w http.ResponseWriter, r *http.Request, calibrationId CalibrationId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminStopQuotaCalibration End a running calibration.
+// (POST /admin/quota/calibrations/{calibrationId}/stop)
+func (_ Unimplemented) AdminStopQuotaCalibration(w http.ResponseWriter, r *http.Request, calibrationId CalibrationId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminRebuildQuota Discard the estimator's segments and k evidence and rebuild them from the retained history.
+// (POST /admin/quota/rebuild)
+func (_ Unimplemented) AdminRebuildQuota(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AdminGetQuotaWeights The model quota multipliers, pooled over every account.
+// (GET /admin/quota/weights)
+func (_ Unimplemented) AdminGetQuotaWeights(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -4259,8 +4523,8 @@ func (siw *ServerInterfaceWrapper) AdminUpdateAccount(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
-// AdminGetAccountCostCompare operation middleware
-func (siw *ServerInterfaceWrapper) AdminGetAccountCostCompare(w http.ResponseWriter, r *http.Request) {
+// AdminCheckAccountCredential operation middleware
+func (siw *ServerInterfaceWrapper) AdminCheckAccountCredential(w http.ResponseWriter, r *http.Request) {
 
 	var err error
 	_ = err
@@ -4274,50 +4538,8 @@ func (siw *ServerInterfaceWrapper) AdminGetAccountCostCompare(w http.ResponseWri
 		return
 	}
 
-	// Parameter object where we will unmarshal all parameters from the context
-	var params AdminGetAccountCostCompareParams
-
-	// ------------- Required query parameter "from" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
-		}
-		return
-	}
-
-	// ------------- Required query parameter "to" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
-		}
-		return
-	}
-
-	// ------------- Optional query parameter "bucket" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "bucket", r.URL.Query(), &params.Bucket, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bucket"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
-		}
-		return
-	}
-
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.AdminGetAccountCostCompare(w, r, accountId, params)
+		siw.Handler.AdminCheckAccountCredential(w, r, accountId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4412,6 +4634,116 @@ func (siw *ServerInterfaceWrapper) AdminGetAccountKTrend(w http.ResponseWriter, 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AdminGetAccountKTrend(w, r, accountId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminListManagementKeyUses operation middleware
+func (siw *ServerInterfaceWrapper) AdminListManagementKeyUses(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "accountId" -------------
+	var accountId AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "accountId", chi.URLParam(r, "accountId"), &accountId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "accountId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AdminListManagementKeyUsesParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminListManagementKeyUses(w, r, accountId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminProbeAccount operation middleware
+func (siw *ServerInterfaceWrapper) AdminProbeAccount(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "accountId" -------------
+	var accountId AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "accountId", chi.URLParam(r, "accountId"), &accountId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "accountId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminProbeAccount(w, r, accountId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminListAccountProbes operation middleware
+func (siw *ServerInterfaceWrapper) AdminListAccountProbes(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "accountId" -------------
+	var accountId AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "accountId", chi.URLParam(r, "accountId"), &accountId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "accountId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AdminListAccountProbesParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminListAccountProbes(w, r, accountId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -5050,6 +5382,114 @@ func (siw *ServerInterfaceWrapper) AdminRefreshPrices(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AdminRefreshPrices(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminListQuotaCalibrations operation middleware
+func (siw *ServerInterfaceWrapper) AdminListQuotaCalibrations(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminListQuotaCalibrations(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminStartQuotaCalibration operation middleware
+func (siw *ServerInterfaceWrapper) AdminStartQuotaCalibration(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminStartQuotaCalibration(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminDeleteQuotaCalibration operation middleware
+func (siw *ServerInterfaceWrapper) AdminDeleteQuotaCalibration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "calibrationId" -------------
+	var calibrationId CalibrationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "calibrationId", chi.URLParam(r, "calibrationId"), &calibrationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "calibrationId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminDeleteQuotaCalibration(w, r, calibrationId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminStopQuotaCalibration operation middleware
+func (siw *ServerInterfaceWrapper) AdminStopQuotaCalibration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "calibrationId" -------------
+	var calibrationId CalibrationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "calibrationId", chi.URLParam(r, "calibrationId"), &calibrationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "calibrationId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminStopQuotaCalibration(w, r, calibrationId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminRebuildQuota operation middleware
+func (siw *ServerInterfaceWrapper) AdminRebuildQuota(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminRebuildQuota(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AdminGetQuotaWeights operation middleware
+func (siw *ServerInterfaceWrapper) AdminGetQuotaWeights(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AdminGetQuotaWeights(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7721,7 +8161,34 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/admin/accounts/{accountId}/quota-series", wrapper.AdminGetAccountQuotaSeries)
 	})
 	r.Group(func(r chi.Router) {
-		r.Get(options.BaseURL+"/admin/accounts/{accountId}/cost-compare", wrapper.AdminGetAccountCostCompare)
+		r.Post(options.BaseURL+"/admin/accounts/{accountId}/credential-check", wrapper.AdminCheckAccountCredential)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/admin/accounts/{accountId}/probe", wrapper.AdminProbeAccount)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/admin/accounts/{accountId}/probes", wrapper.AdminListAccountProbes)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/admin/accounts/{accountId}/management-uses", wrapper.AdminListManagementKeyUses)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/admin/quota/rebuild", wrapper.AdminRebuildQuota)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/admin/quota/weights", wrapper.AdminGetQuotaWeights)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/admin/quota/calibrations", wrapper.AdminListQuotaCalibrations)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/admin/quota/calibrations", wrapper.AdminStartQuotaCalibration)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/admin/quota/calibrations/{calibrationId}", wrapper.AdminDeleteQuotaCalibration)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/admin/quota/calibrations/{calibrationId}/stop", wrapper.AdminStopQuotaCalibration)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/admin/plans", wrapper.AdminListPlans)
@@ -8083,18 +8550,17 @@ func (response AdminUpdateAccountdefaultJSONResponse) VisitAdminUpdateAccountRes
 	return err
 }
 
-type AdminGetAccountCostCompareRequestObject struct {
+type AdminCheckAccountCredentialRequestObject struct {
 	AccountId AccountId `json:"accountId"`
-	Params    AdminGetAccountCostCompareParams
 }
 
-type AdminGetAccountCostCompareResponseObject interface {
-	VisitAdminGetAccountCostCompareResponse(w http.ResponseWriter) error
+type AdminCheckAccountCredentialResponseObject interface {
+	VisitAdminCheckAccountCredentialResponse(w http.ResponseWriter) error
 }
 
-type AdminGetAccountCostCompare200JSONResponse CostCompare
+type AdminCheckAccountCredential200JSONResponse AccountHealth
 
-func (response AdminGetAccountCostCompare200JSONResponse) VisitAdminGetAccountCostCompareResponse(w http.ResponseWriter) error {
+func (response AdminCheckAccountCredential200JSONResponse) VisitAdminCheckAccountCredentialResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -8106,12 +8572,12 @@ func (response AdminGetAccountCostCompare200JSONResponse) VisitAdminGetAccountCo
 	return err
 }
 
-type AdminGetAccountCostComparedefaultJSONResponse struct {
+type AdminCheckAccountCredentialdefaultJSONResponse struct {
 	Body       Error
 	StatusCode int
 }
 
-func (response AdminGetAccountCostComparedefaultJSONResponse) VisitAdminGetAccountCostCompareResponse(w http.ResponseWriter) error {
+func (response AdminCheckAccountCredentialdefaultJSONResponse) VisitAdminCheckAccountCredentialResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -8171,7 +8637,7 @@ type AdminGetAccountEstimateResponseObject interface {
 	VisitAdminGetAccountEstimateResponse(w http.ResponseWriter) error
 }
 
-type AdminGetAccountEstimate200JSONResponse CpaQuotaEstimate
+type AdminGetAccountEstimate200JSONResponse QuotaEstimate
 
 func (response AdminGetAccountEstimate200JSONResponse) VisitAdminGetAccountEstimateResponse(w http.ResponseWriter) error {
 
@@ -8231,6 +8697,125 @@ type AdminGetAccountKTrenddefaultJSONResponse struct {
 }
 
 func (response AdminGetAccountKTrenddefaultJSONResponse) VisitAdminGetAccountKTrendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminListManagementKeyUsesRequestObject struct {
+	AccountId AccountId `json:"accountId"`
+	Params    AdminListManagementKeyUsesParams
+}
+
+type AdminListManagementKeyUsesResponseObject interface {
+	VisitAdminListManagementKeyUsesResponse(w http.ResponseWriter) error
+}
+
+type AdminListManagementKeyUses200JSONResponse ManagementKeyUseList
+
+func (response AdminListManagementKeyUses200JSONResponse) VisitAdminListManagementKeyUsesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminListManagementKeyUsesdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminListManagementKeyUsesdefaultJSONResponse) VisitAdminListManagementKeyUsesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminProbeAccountRequestObject struct {
+	AccountId AccountId `json:"accountId"`
+}
+
+type AdminProbeAccountResponseObject interface {
+	VisitAdminProbeAccountResponse(w http.ResponseWriter) error
+}
+
+type AdminProbeAccount200JSONResponse AccountProbe
+
+func (response AdminProbeAccount200JSONResponse) VisitAdminProbeAccountResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminProbeAccountdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminProbeAccountdefaultJSONResponse) VisitAdminProbeAccountResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminListAccountProbesRequestObject struct {
+	AccountId AccountId `json:"accountId"`
+	Params    AdminListAccountProbesParams
+}
+
+type AdminListAccountProbesResponseObject interface {
+	VisitAdminListAccountProbesResponse(w http.ResponseWriter) error
+}
+
+type AdminListAccountProbes200JSONResponse AccountProbeList
+
+func (response AdminListAccountProbes200JSONResponse) VisitAdminListAccountProbesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminListAccountProbesdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminListAccountProbesdefaultJSONResponse) VisitAdminListAccountProbesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -9182,6 +9767,219 @@ type AdminRefreshPricesdefaultJSONResponse struct {
 }
 
 func (response AdminRefreshPricesdefaultJSONResponse) VisitAdminRefreshPricesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminListQuotaCalibrationsRequestObject struct {
+}
+
+type AdminListQuotaCalibrationsResponseObject interface {
+	VisitAdminListQuotaCalibrationsResponse(w http.ResponseWriter) error
+}
+
+type AdminListQuotaCalibrations200JSONResponse QuotaCalibrationList
+
+func (response AdminListQuotaCalibrations200JSONResponse) VisitAdminListQuotaCalibrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminListQuotaCalibrationsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminListQuotaCalibrationsdefaultJSONResponse) VisitAdminListQuotaCalibrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminStartQuotaCalibrationRequestObject struct {
+	Body *AdminStartQuotaCalibrationJSONRequestBody
+}
+
+type AdminStartQuotaCalibrationResponseObject interface {
+	VisitAdminStartQuotaCalibrationResponse(w http.ResponseWriter) error
+}
+
+type AdminStartQuotaCalibration201JSONResponse QuotaCalibration
+
+func (response AdminStartQuotaCalibration201JSONResponse) VisitAdminStartQuotaCalibrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminStartQuotaCalibrationdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminStartQuotaCalibrationdefaultJSONResponse) VisitAdminStartQuotaCalibrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminDeleteQuotaCalibrationRequestObject struct {
+	CalibrationId CalibrationId `json:"calibrationId"`
+}
+
+type AdminDeleteQuotaCalibrationResponseObject interface {
+	VisitAdminDeleteQuotaCalibrationResponse(w http.ResponseWriter) error
+}
+
+type AdminDeleteQuotaCalibration204Response struct {
+}
+
+func (response AdminDeleteQuotaCalibration204Response) VisitAdminDeleteQuotaCalibrationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type AdminDeleteQuotaCalibrationdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminDeleteQuotaCalibrationdefaultJSONResponse) VisitAdminDeleteQuotaCalibrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminStopQuotaCalibrationRequestObject struct {
+	CalibrationId CalibrationId `json:"calibrationId"`
+}
+
+type AdminStopQuotaCalibrationResponseObject interface {
+	VisitAdminStopQuotaCalibrationResponse(w http.ResponseWriter) error
+}
+
+type AdminStopQuotaCalibration204Response struct {
+}
+
+func (response AdminStopQuotaCalibration204Response) VisitAdminStopQuotaCalibrationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type AdminStopQuotaCalibrationdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminStopQuotaCalibrationdefaultJSONResponse) VisitAdminStopQuotaCalibrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRebuildQuotaRequestObject struct {
+}
+
+type AdminRebuildQuotaResponseObject interface {
+	VisitAdminRebuildQuotaResponse(w http.ResponseWriter) error
+}
+
+type AdminRebuildQuota204Response struct {
+}
+
+func (response AdminRebuildQuota204Response) VisitAdminRebuildQuotaResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type AdminRebuildQuotadefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminRebuildQuotadefaultJSONResponse) VisitAdminRebuildQuotaResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminGetQuotaWeightsRequestObject struct {
+}
+
+type AdminGetQuotaWeightsResponseObject interface {
+	VisitAdminGetQuotaWeightsResponse(w http.ResponseWriter) error
+}
+
+type AdminGetQuotaWeights200JSONResponse QuotaWeights
+
+func (response AdminGetQuotaWeights200JSONResponse) VisitAdminGetQuotaWeightsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminGetQuotaWeightsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AdminGetQuotaWeightsdefaultJSONResponse) VisitAdminGetQuotaWeightsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -12129,7 +12927,7 @@ type StrictServerInterface interface {
 
 	// (GET /admin/accounts)
 	AdminListAccounts(ctx context.Context, request AdminListAccountsRequestObject) (AdminListAccountsResponseObject, error)
-	// AdminCreateAccount Import an account. /quota and /v1/models must both succeed before it is saved.
+	// AdminCreateAccount Import an account. /v1/models (and the management API when a management key is given) must succeed before it is saved.
 	// (POST /admin/accounts)
 	AdminCreateAccount(ctx context.Context, request AdminCreateAccountRequestObject) (AdminCreateAccountResponseObject, error)
 	// AdminValidateAccount Check a connection without saving anything (the import dialog's first step).
@@ -12144,22 +12942,31 @@ type StrictServerInterface interface {
 	// AdminUpdateAccount Edit an account. The edited connection is validated like an import; saving clears the error state.
 	// (PATCH /admin/accounts/{accountId})
 	AdminUpdateAccount(ctx context.Context, request AdminUpdateAccountRequestObject) (AdminUpdateAccountResponseObject, error)
-	// AdminGetAccountCostCompare Upstream cost per time bucket as seen by cpa-quota and by this bridge.
-	// (GET /admin/accounts/{accountId}/cost-compare)
-	AdminGetAccountCostCompare(ctx context.Context, request AdminGetAccountCostCompareRequestObject) (AdminGetAccountCostCompareResponseObject, error)
+	// AdminCheckAccountCredential Read the account's credential health from the CPA management API now and act on it.
+	// (POST /admin/accounts/{accountId}/credential-check)
+	AdminCheckAccountCredential(ctx context.Context, request AdminCheckAccountCredentialRequestObject) (AdminCheckAccountCredentialResponseObject, error)
 	// AdminSetAccountEnabled Enable or disable; enabling also clears the error state.
 	// (PUT /admin/accounts/{accountId}/enabled)
 	AdminSetAccountEnabled(ctx context.Context, request AdminSetAccountEnabledRequestObject) (AdminSetAccountEnabledResponseObject, error)
-	// AdminGetAccountEstimate The account's row of the cpa-quota `estimates` table (read only).
+	// AdminGetAccountEstimate The account's latest local quota estimate.
 	// (GET /admin/accounts/{accountId}/estimate)
 	AdminGetAccountEstimate(ctx context.Context, request AdminGetAccountEstimateRequestObject) (AdminGetAccountEstimateResponseObject, error)
-	// AdminGetAccountKTrend Rows of the cpa-quota `k_trend_daily` table for the account (read only).
+	// AdminGetAccountKTrend The account's daily k trend from the local estimator.
 	// (GET /admin/accounts/{accountId}/k-trend)
 	AdminGetAccountKTrend(ctx context.Context, request AdminGetAccountKTrendRequestObject) (AdminGetAccountKTrendResponseObject, error)
-	// AdminGetAccountQuotaSeries Reported utilization of one window over time (cpa-quota `quota_report_windows`, read only).
+	// AdminListManagementKeyUses Every call made with the account's management key, newest first (kept 30 days).
+	// (GET /admin/accounts/{accountId}/management-uses)
+	AdminListManagementKeyUses(ctx context.Context, request AdminListManagementKeyUsesRequestObject) (AdminListManagementKeyUsesResponseObject, error)
+	// AdminProbeAccount Send one probe request with the account's probe model now.
+	// (POST /admin/accounts/{accountId}/probe)
+	AdminProbeAccount(ctx context.Context, request AdminProbeAccountRequestObject) (AdminProbeAccountResponseObject, error)
+	// AdminListAccountProbes The account's latest probes, newest first (kept 30 days).
+	// (GET /admin/accounts/{accountId}/probes)
+	AdminListAccountProbes(ctx context.Context, request AdminListAccountProbesRequestObject) (AdminListAccountProbesResponseObject, error)
+	// AdminGetAccountQuotaSeries Reported utilization of one window over time (from the unified headers the bridge recorded).
 	// (GET /admin/accounts/{accountId}/quota-series)
 	AdminGetAccountQuotaSeries(ctx context.Context, request AdminGetAccountQuotaSeriesRequestObject) (AdminGetAccountQuotaSeriesResponseObject, error)
-	// AdminTestAccount Call /quota and /v1/models now; a full pass clears the error state and cooldown.
+	// AdminTestAccount Call /v1/models (and the management API when the account has a key) now; a full pass clears the error state and cooldown.
 	// (POST /admin/accounts/{accountId}/test)
 	AdminTestAccount(ctx context.Context, request AdminTestAccountRequestObject) (AdminTestAccountResponseObject, error)
 
@@ -12228,6 +13035,24 @@ type StrictServerInterface interface {
 
 	// (POST /admin/prices/refresh)
 	AdminRefreshPrices(ctx context.Context, request AdminRefreshPricesRequestObject) (AdminRefreshPricesResponseObject, error)
+	// AdminListQuotaCalibrations Every model calibration run, newest first.
+	// (GET /admin/quota/calibrations)
+	AdminListQuotaCalibrations(ctx context.Context, request AdminListQuotaCalibrationsRequestObject) (AdminListQuotaCalibrationsResponseObject, error)
+	// AdminStartQuotaCalibration Start calibrating a model test item (settings quota_estimator.weights.items) on an account.
+	// (POST /admin/quota/calibrations)
+	AdminStartQuotaCalibration(ctx context.Context, request AdminStartQuotaCalibrationRequestObject) (AdminStartQuotaCalibrationResponseObject, error)
+	// AdminDeleteQuotaCalibration Delete a calibration and its result.
+	// (DELETE /admin/quota/calibrations/{calibrationId})
+	AdminDeleteQuotaCalibration(ctx context.Context, request AdminDeleteQuotaCalibrationRequestObject) (AdminDeleteQuotaCalibrationResponseObject, error)
+	// AdminStopQuotaCalibration End a running calibration.
+	// (POST /admin/quota/calibrations/{calibrationId}/stop)
+	AdminStopQuotaCalibration(ctx context.Context, request AdminStopQuotaCalibrationRequestObject) (AdminStopQuotaCalibrationResponseObject, error)
+	// AdminRebuildQuota Discard the estimator's segments and k evidence and rebuild them from the retained history.
+	// (POST /admin/quota/rebuild)
+	AdminRebuildQuota(ctx context.Context, request AdminRebuildQuotaRequestObject) (AdminRebuildQuotaResponseObject, error)
+	// AdminGetQuotaWeights The model quota multipliers, pooled over every account.
+	// (GET /admin/quota/weights)
+	AdminGetQuotaWeights(ctx context.Context, request AdminGetQuotaWeightsRequestObject) (AdminGetQuotaWeightsResponseObject, error)
 	// AdminRunReconcile Run the ledger / balance / charge reconciliation now.
 	// (POST /admin/reconcile)
 	AdminRunReconcile(ctx context.Context, request AdminRunReconcileRequestObject) (AdminRunReconcileResponseObject, error)
@@ -12665,26 +13490,25 @@ func (sh *strictHandler) AdminUpdateAccount(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// AdminGetAccountCostCompare operation middleware
-func (sh *strictHandler) AdminGetAccountCostCompare(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminGetAccountCostCompareParams) {
-	var request AdminGetAccountCostCompareRequestObject
+// AdminCheckAccountCredential operation middleware
+func (sh *strictHandler) AdminCheckAccountCredential(w http.ResponseWriter, r *http.Request, accountId AccountId) {
+	var request AdminCheckAccountCredentialRequestObject
 
 	request.AccountId = accountId
-	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
-		return sh.ssi.AdminGetAccountCostCompare(ctx, request.(AdminGetAccountCostCompareRequestObject))
+		return sh.ssi.AdminCheckAccountCredential(ctx, request.(AdminCheckAccountCredentialRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "AdminGetAccountCostCompare")
+		handler = middleware(handler, "AdminCheckAccountCredential")
 	}
 
 	response, err := handler(r.Context(), w, r, request)
 
 	if err != nil {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(AdminGetAccountCostCompareResponseObject); ok {
-		if err := validResponse.VisitAdminGetAccountCostCompareResponse(w); err != nil {
+	} else if validResponse, ok := response.(AdminCheckAccountCredentialResponseObject); ok {
+		if err := validResponse.VisitAdminCheckAccountCredentialResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -12771,6 +13595,86 @@ func (sh *strictHandler) AdminGetAccountKTrend(w http.ResponseWriter, r *http.Re
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(AdminGetAccountKTrendResponseObject); ok {
 		if err := validResponse.VisitAdminGetAccountKTrendResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminListManagementKeyUses operation middleware
+func (sh *strictHandler) AdminListManagementKeyUses(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminListManagementKeyUsesParams) {
+	var request AdminListManagementKeyUsesRequestObject
+
+	request.AccountId = accountId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminListManagementKeyUses(ctx, request.(AdminListManagementKeyUsesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminListManagementKeyUses")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminListManagementKeyUsesResponseObject); ok {
+		if err := validResponse.VisitAdminListManagementKeyUsesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminProbeAccount operation middleware
+func (sh *strictHandler) AdminProbeAccount(w http.ResponseWriter, r *http.Request, accountId AccountId) {
+	var request AdminProbeAccountRequestObject
+
+	request.AccountId = accountId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminProbeAccount(ctx, request.(AdminProbeAccountRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminProbeAccount")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminProbeAccountResponseObject); ok {
+		if err := validResponse.VisitAdminProbeAccountResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminListAccountProbes operation middleware
+func (sh *strictHandler) AdminListAccountProbes(w http.ResponseWriter, r *http.Request, accountId AccountId, params AdminListAccountProbesParams) {
+	var request AdminListAccountProbesRequestObject
+
+	request.AccountId = accountId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminListAccountProbes(ctx, request.(AdminListAccountProbesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminListAccountProbes")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminListAccountProbesResponseObject); ok {
+		if err := validResponse.VisitAdminListAccountProbesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -13425,6 +14329,161 @@ func (sh *strictHandler) AdminRefreshPrices(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(AdminRefreshPricesResponseObject); ok {
 		if err := validResponse.VisitAdminRefreshPricesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminListQuotaCalibrations operation middleware
+func (sh *strictHandler) AdminListQuotaCalibrations(w http.ResponseWriter, r *http.Request) {
+	var request AdminListQuotaCalibrationsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminListQuotaCalibrations(ctx, request.(AdminListQuotaCalibrationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminListQuotaCalibrations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminListQuotaCalibrationsResponseObject); ok {
+		if err := validResponse.VisitAdminListQuotaCalibrationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminStartQuotaCalibration operation middleware
+func (sh *strictHandler) AdminStartQuotaCalibration(w http.ResponseWriter, r *http.Request) {
+	var request AdminStartQuotaCalibrationRequestObject
+
+	var body AdminStartQuotaCalibrationJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminStartQuotaCalibration(ctx, request.(AdminStartQuotaCalibrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminStartQuotaCalibration")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminStartQuotaCalibrationResponseObject); ok {
+		if err := validResponse.VisitAdminStartQuotaCalibrationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminDeleteQuotaCalibration operation middleware
+func (sh *strictHandler) AdminDeleteQuotaCalibration(w http.ResponseWriter, r *http.Request, calibrationId CalibrationId) {
+	var request AdminDeleteQuotaCalibrationRequestObject
+
+	request.CalibrationId = calibrationId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminDeleteQuotaCalibration(ctx, request.(AdminDeleteQuotaCalibrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminDeleteQuotaCalibration")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminDeleteQuotaCalibrationResponseObject); ok {
+		if err := validResponse.VisitAdminDeleteQuotaCalibrationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminStopQuotaCalibration operation middleware
+func (sh *strictHandler) AdminStopQuotaCalibration(w http.ResponseWriter, r *http.Request, calibrationId CalibrationId) {
+	var request AdminStopQuotaCalibrationRequestObject
+
+	request.CalibrationId = calibrationId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminStopQuotaCalibration(ctx, request.(AdminStopQuotaCalibrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminStopQuotaCalibration")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminStopQuotaCalibrationResponseObject); ok {
+		if err := validResponse.VisitAdminStopQuotaCalibrationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminRebuildQuota operation middleware
+func (sh *strictHandler) AdminRebuildQuota(w http.ResponseWriter, r *http.Request) {
+	var request AdminRebuildQuotaRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminRebuildQuota(ctx, request.(AdminRebuildQuotaRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminRebuildQuota")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminRebuildQuotaResponseObject); ok {
+		if err := validResponse.VisitAdminRebuildQuotaResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminGetQuotaWeights operation middleware
+func (sh *strictHandler) AdminGetQuotaWeights(w http.ResponseWriter, r *http.Request) {
+	var request AdminGetQuotaWeightsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminGetQuotaWeights(ctx, request.(AdminGetQuotaWeightsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminGetQuotaWeights")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AdminGetQuotaWeightsResponseObject); ok {
+		if err := validResponse.VisitAdminGetQuotaWeightsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

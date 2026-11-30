@@ -19,7 +19,7 @@ export const ERROR_CODES = [
   "upstream_validation_failed",
   "unsupported_subscription",
   "account_has_subscriptions",
-  "cpa_quota_unavailable",
+  "no_management_key",
   "redeem_code_invalid",
   "redeem_code_used",
   "redeem_code_void",

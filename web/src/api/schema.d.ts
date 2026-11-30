@@ -838,9 +838,9 @@ export interface paths {
         put?: never;
         /**
          * Check a connection without saving anything (the import dialog's first step).
-         * @description Calls /quota and /v1/models exactly like an import and returns what was
-         *     detected (instance, subscription, tier, auth_index). Always 200; `ok` tells
-         *     whether an import with the same values would pass.
+         * @description Calls /v1/models with the CPA key and, when a management key is given,
+         *     the CPA management API's credential list, exactly like an import. Always
+         *     200; `ok` tells whether an import with the same values would pass.
          */
         post: operations["adminValidateAccount"];
         delete?: never;
@@ -859,10 +859,12 @@ export interface paths {
         get: operations["adminListAccounts"];
         put?: never;
         /**
-         * Import an account. /quota and /v1/models must both succeed before it is saved.
-         * @description /quota must be served by cpa-quota v0.1.0 or later and list the account (set
-         *     `auth_indexes` in cpa-quota so each CPA reports exactly one account); otherwise the
-         *     import fails with 422 `upstream_validation_failed` ("quota response lists no account").
+         * Import an account. /v1/models (and the management API when a management key is given) must succeed before it is saved.
+         * @description The CPA must run with `passthrough-headers: true` so its responses carry the
+         *     `anthropic-ratelimit-unified-*` headers the bridge estimates the quota from.
+         *     With a management key, the management API must list exactly one Claude
+         *     credential (or the one named by `auth_index`); otherwise the import fails
+         *     with 422 `upstream_validation_failed`.
          */
         post: operations["adminCreateAccount"];
         delete?: never;
@@ -926,7 +928,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Call /quota and /v1/models now; a full pass clears the error state and cooldown. */
+        /** Call /v1/models (and the management API when the account has a key) now; a full pass clears the error state and cooldown. */
         post: operations["adminTestAccount"];
         delete?: never;
         options?: never;
@@ -944,11 +946,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The account's row of the cpa-quota `estimates` table (read only).
-         * @description Located by the account's `instance` and `auth_index`. `detail` is the full
-         *     account object JSON exactly as cpa-quota stored it. 404 when cpa-quota has
-         *     no estimate for the account yet; 503 `cpa_quota_unavailable` when the
-         *     cpa-quota schema or table is missing or the query times out.
+         * The account's latest local quota estimate.
+         * @description Computed by the bridge's estimator from the account's request costs and the
+         *     unified utilization headers. 404 before the estimator stored an estimate.
          */
         get: operations["adminGetAccountEstimate"];
         put?: never;
@@ -968,7 +968,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Rows of the cpa-quota `k_trend_daily` table for the account (read only). */
+        /** The account's daily k trend from the local estimator. */
         get: operations["adminGetAccountKTrend"];
         put?: never;
         post?: never;
@@ -988,8 +988,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Reported utilization of one window over time (cpa-quota `quota_report_windows`, read only).
-         * @description Rows with `limit_key = 'unified'` and `seconds` = 18000 (`5h`) or 604800 (`7d`),
+         * Reported utilization of one window over time (from the unified headers the bridge recorded).
+         * @description Unified reports with a window of 18000 seconds (`5h`) or 604800 seconds (`7d`),
          *     ordered by time. When more than 2000 points fall in the range, the range is cut
          *     into 2000 equal time buckets and the last point of each bucket is returned
          *     (`downsampled` = true).
@@ -1003,7 +1003,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/accounts/{accountId}/cost-compare": {
+    "/admin/accounts/{accountId}/credential-check": {
         parameters: {
             query?: never;
             header?: never;
@@ -1012,17 +1012,170 @@ export interface paths {
             };
             cookie?: never;
         };
+        get?: never;
+        put?: never;
         /**
-         * Upstream cost per time bucket as seen by cpa-quota and by this bridge.
-         * @description For each UTC bucket: the sum of cpa-quota `requests.cost_usd` with
-         *     `accounting = 'complete'` (bucketed by request start, `requested_ns`) next to the
-         *     sum of this bridge's `usage_hourly.upstream_cost_micro` for the account
-         *     (bucketed by request start hour). Requests the CPA instance served without
-         *     going through the bridge only appear on the cpa-quota side.
+         * Read the account's credential health from the CPA management API now and act on it.
+         * @description A confirmed problem (sign-in needed, refresh failed, banned) marks the account in
+         *     error; a clean credential lifts a mark set by an earlier check. 422
+         *     `no_management_key` when the account has no management key. The call is audited.
          */
-        get: operations["adminGetAccountCostCompare"];
+        post: operations["adminCheckAccountCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/accounts/{accountId}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                accountId: components["parameters"]["AccountId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send one probe request with the account's probe model now.
+         * @description With a management key, CPA's cooldown of the credential is reset first. A success
+         *     lifts the bridge's own cooldown. The probe is logged.
+         */
+        post: operations["adminProbeAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/accounts/{accountId}/probes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                accountId: components["parameters"]["AccountId"];
+            };
+            cookie?: never;
+        };
+        /** The account's latest probes, newest first (kept 30 days). */
+        get: operations["adminListAccountProbes"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/accounts/{accountId}/management-uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                accountId: components["parameters"]["AccountId"];
+            };
+            cookie?: never;
+        };
+        /** Every call made with the account's management key, newest first (kept 30 days). */
+        get: operations["adminListManagementKeyUses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/quota/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard the estimator's segments and k evidence and rebuild them from the retained history.
+         * @description Works for up to 20 seconds now; the leader's next refreshes finish the rest.
+         *     Estimates keep their last values meanwhile.
+         */
+        post: operations["adminRebuildQuota"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/quota/weights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The model quota multipliers, pooled over every account. */
+        get: operations["adminGetQuotaWeights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/quota/calibrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every model calibration run, newest first. */
+        get: operations["adminListQuotaCalibrations"];
+        put?: never;
+        /** Start calibrating a model test item (settings quota_estimator.weights.items) on an account. */
+        post: operations["adminStartQuotaCalibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/quota/calibrations/{calibrationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                calibrationId: components["parameters"]["CalibrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a calibration and its result. */
+        delete: operations["adminDeleteQuotaCalibration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/quota/calibrations/{calibrationId}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                calibrationId: components["parameters"]["CalibrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** End a running calibration. */
+        post: operations["adminStopQuotaCalibration"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1638,7 +1791,7 @@ export interface components {
                  *     forbidden, csrf_header_missing, not_found, conflict,
                  *     rate_limited, insufficient_balance, invalid_state,
                  *     upstream_validation_failed, unsupported_subscription,
-                 *     account_has_subscriptions, cpa_quota_unavailable, redeem_code_invalid,
+                 *     account_has_subscriptions, no_management_key, redeem_code_invalid,
                  *     redeem_code_used, redeem_code_void, redeem_code_expired, redeem_locked,
                  *     admin_token_invalid, admin_token_expired, admin_token_revoked,
                  *     admin_token_ip_denied, admin_token_read_only, admin_token_forbidden,
@@ -2360,7 +2513,7 @@ export interface components {
             display_status: components["schemas"]["AccountDisplayStatus"];
             /**
              * @description Raw detail behind `status_reason_code` (upstream error text, cooldown reason, last
-             *     /quota error); may be empty. Not translated: show it only as a detail.
+             *     estimator error); may be empty. Not translated: show it only as a detail.
              */
             status_reason: string;
             /**
@@ -2381,7 +2534,7 @@ export interface components {
             /** Format: date-time */
             cooldown_until?: string | null;
             hard_exhausted: boolean;
-            /** @description cpa-quota account state: cold or estimated. */
+            /** @description Estimator state of the account: cold or estimated. */
             state?: string;
             /** Format: double */
             safety_factor?: number;
@@ -2389,8 +2542,10 @@ export interface components {
             observed_at?: string | null;
             /** Format: date-time */
             fetched_at?: string | null;
+            /** @description The estimator's last refresh error. */
             last_error?: string;
             database_status?: string;
+            /** @description The estimator has computed its first snapshot. */
             estimates_loaded?: boolean;
             five_hour?: components["schemas"]["QuotaWindow"] | null;
             week?: components["schemas"]["QuotaWindow"] | null;
@@ -2430,9 +2585,32 @@ export interface components {
             watermark_5h_percent_effective: number;
             max_concurrency?: number | null;
             note: string;
-            instance: string;
+            /** @description Subscription tier (an id of settings quota_estimator.tiers). */
             tier: string;
+            /**
+             * @description The CPA credential index the management API acts on; empty = the CPA's only
+             *     Claude credential (filled in by the first management call).
+             */
             auth_index: string;
+            /**
+             * Format: double
+             * @description Overrides the estimated k when set.
+             */
+            manual_k?: number | null;
+            /** @description A CPA management key is stored (it is never returned). */
+            has_management_key: boolean;
+            /** @description Credential health from the last management API read; null without a management key or before the first read. */
+            health?: components["schemas"]["AccountHealth"] | null;
+            /** @description The account's own exposed models; null = inherit the global `exposed_models`. */
+            exposed_models?: string[] | null;
+            /** @description The models the account may serve (own list, else global); empty = every model it serves. */
+            exposed_models_effective: string[];
+            /** @description Own probe model; null = inherit. */
+            probe_model?: string | null;
+            probe_model_effective: string;
+            /** @description Own probe interval; null = inherit. */
+            probe_interval_seconds?: number | null;
+            probe_interval_seconds_effective: number;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -2450,13 +2628,12 @@ export interface components {
             sold_upstream_micro: number;
             /**
              * Format: int64
-             * @description The account's reported week total (week.total_usd, before the safety factor); null when unknown.
+             * @description The account's estimated week total (week.total_usd, before the safety factor); null when unknown.
              */
             week_total_micro?: number | null;
             /**
              * Format: double
-             * @description k = week total ÷ 5-hour total. Taken from the account's /quota response (accounts[0].k);
-             *     when the response has none, from the cpa-quota estimate's k. Null when neither is known.
+             * @description k = week total ÷ 5-hour total from the local estimate (manual k when set). Null when unknown.
              */
             k?: number | null;
         };
@@ -2468,7 +2645,16 @@ export interface components {
             name: string;
             base_url: string;
             cpa_key: string;
-            quota_token: string;
+            /** @description Optional CPA management key (management.secret-key); stored encrypted. */
+            management_key?: string;
+            tier: string;
+            /** @description Optional CPA credential index; empty = the CPA's only Claude credential. */
+            auth_index?: string;
+            /** Format: double */
+            manual_k?: number | null;
+            exposed_models?: string[] | null;
+            probe_model?: string | null;
+            probe_interval_seconds?: number | null;
             /** @default true */
             enabled: boolean;
             /** Format: double */
@@ -2476,12 +2662,23 @@ export interface components {
             max_concurrency?: number | null;
             note?: string;
         };
-        /** @description Fields left out keep their value (secrets are never returned; omit them to keep them). */
+        /**
+         * @description Fields left out keep their value (secrets are never returned; omit them to keep
+         *     them). `management_key` = "" removes the management key. null on the nullable
+         *     fields clears the account's own value (inherit the global one).
+         */
         AccountUpdate: {
             name?: string;
             base_url?: string;
             cpa_key?: string;
-            quota_token?: string;
+            management_key?: string;
+            tier?: string;
+            auth_index?: string;
+            /** Format: double */
+            manual_k?: number | null;
+            exposed_models?: string[] | null;
+            probe_model?: string | null;
+            probe_interval_seconds?: number | null;
             enabled?: boolean;
             /** Format: double */
             watermark_5h_percent?: number | null;
@@ -2491,21 +2688,91 @@ export interface components {
         AccountValidateRequest: {
             base_url: string;
             cpa_key: string;
-            quota_token: string;
+            management_key?: string;
+            auth_index?: string;
         };
         EnabledRequest: {
             enabled: boolean;
         };
         AccountTestResult: {
             ok: boolean;
-            quota_ok: boolean;
-            quota_error?: string;
             models_ok: boolean;
             models_error?: string;
-            instance?: string;
-            tier?: string;
-            auth_index?: string;
             models?: string[];
+            /** @description A management key was given */
+            management_checked: boolean;
+            /** @description The management API listed the credential. */
+            management_ok?: boolean;
+            management_error?: string;
+            /** @description The credential index the management API reported. */
+            auth_index?: string;
+            health?: components["schemas"]["AccountHealth"];
+        };
+        /**
+         * @description A credential as the CPA management API reported it. `problem` is a confirmed account
+         *     problem (`sign_in`, `refresh`, `banned`; empty for none); `cooling` means CPA keeps the
+         *     credential out of rotation for now without one.
+         */
+        AccountHealth: {
+            /** Format: date-time */
+            checked_at: string;
+            /** @description Why the management API could not be read; the other fields keep their last values. */
+            error?: string;
+            found: boolean;
+            auth_index?: string;
+            status?: string;
+            status_message?: string;
+            disabled: boolean;
+            unavailable: boolean;
+            /** Format: date-time */
+            next_retry_after?: string | null;
+            requires_sign_in: boolean;
+            refresh_error?: {
+                code: string;
+                message: string;
+                http_status: number;
+            } | null;
+            quota_blocked: boolean;
+            /** @enum {string} */
+            problem: "" | "sign_in" | "refresh" | "banned";
+            cooling: boolean;
+        };
+        AccountProbe: {
+            /** Format: uuid */
+            id: string;
+            model: string;
+            /** @description What asked for it: manual, cpa_cooling, cpa_refusal. */
+            trigger: string;
+            ok: boolean;
+            status_code: number;
+            error: string;
+            latency_ms: number;
+            /** @description The probe succeeded and the bridge's cooldown was lifted. */
+            released: boolean;
+            /** @description Why no probe was sent (only in a direct probe response). */
+            skipped?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        AccountProbeList: {
+            items: components["schemas"]["AccountProbe"][];
+        };
+        ManagementKeyUse: {
+            /** Format: uuid */
+            id: string;
+            method: string;
+            path: string;
+            reason: string;
+            /** @description HTTP status; 0 when no answer arrived. */
+            status_code: number;
+            error: string;
+            /** Format: uuid */
+            operator_id?: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        ManagementKeyUseList: {
+            items: components["schemas"]["ManagementKeyUse"][];
         };
         BlockingSubscription: {
             /** Format: uuid */
@@ -2516,15 +2783,20 @@ export interface components {
             status: components["schemas"]["SubscriptionStatus"];
             plan_name: string;
         };
-        /** @description A row of cpa-quota's `estimates` table (schema version 1, cpa-quota v0.1.0), unchanged. */
-        CpaQuotaEstimate: {
-            instance: string;
-            auth_index: string;
+        /** @description An account's local quota estimate. */
+        QuotaEstimate: {
+            /** Format: uuid */
+            account_id: string;
             tier: string;
             state: string;
             basis: string;
             /** Format: double */
             k?: number | null;
+            /**
+             * Format: double
+             * @description The estimated k
+             */
+            k_auto?: number | null;
             k_source: string;
             totals_from: string;
             /** Format: double */
@@ -2547,16 +2819,51 @@ export interface components {
             remaining_week_usd: number;
             clean_blocks: number;
             total_blocks: number;
+            cold_start_blocks: number;
             segments: number;
             excluded_segments: number;
+            /** @description Segments voided because a request in them had no computable cost. */
+            voided_segments: number;
             /** Format: double */
             ratio: number;
             /** Format: date-time */
             observed_at?: string | null;
             /** Format: date-time */
             estimated_at: string;
-            /** @description The full quota-endpoint account object as cpa-quota stored it. */
+            excluded: components["schemas"]["QuotaExcludedCost"];
+            /** @description The estimator's full account object (forecasts, model weights; internal shape). */
             detail: Record<string, never>;
+        };
+        /** @description Cost left out of the segments. `unpriced_models` lists models without a price (their segments are voided). */
+        QuotaExcludedCost: {
+            usd: {
+                [key: string]: number;
+            };
+            requests: {
+                [key: string]: number;
+            };
+            unpriced_models: {
+                [key: string]: number;
+            };
+            voided_segments: {
+                [key: string]: number;
+            };
+        };
+        /** @description The stored model weight estimate (internal shape of the estimator). */
+        QuotaWeights: {
+            /** @description False before the estimator stored any. */
+            stored: boolean;
+            weights: Record<string, never>;
+        };
+        /** @description One calibration run (internal shape of the estimator; `auth_index` is the account id). */
+        QuotaCalibration: Record<string, never>;
+        QuotaCalibrationList: {
+            items: components["schemas"]["QuotaCalibration"][];
+        };
+        QuotaCalibrationStart: {
+            item_id: string;
+            /** Format: uuid */
+            account_id: string;
         };
         KTrendDay: {
             /** Format: date */
@@ -2607,44 +2914,6 @@ export interface components {
              */
             total_points: number;
             items: components["schemas"]["QuotaPoint"][];
-        };
-        CostCompareRow: {
-            /** Format: date-time */
-            bucket: string;
-            /**
-             * Format: int64
-             * @description Σ cost_usd of complete-accounting requests
-             */
-            cpa_quota_cost_micro: number;
-            /**
-             * Format: int64
-             * @description Number of complete-accounting requests.
-             */
-            cpa_quota_requests: number;
-            /** Format: int64 */
-            bridge_upstream_cost_micro: number;
-            /** Format: int64 */
-            bridge_requests: number;
-            /**
-             * Format: int64
-             * @description cpa_quota_cost_micro − bridge_upstream_cost_micro.
-             */
-            diff_micro: number;
-        };
-        CostCompare: {
-            /** @enum {string} */
-            bucket: "hour" | "day";
-            /** Format: date-time */
-            from: string;
-            /** Format: date-time */
-            to: string;
-            /** Format: int64 */
-            cpa_quota_total_micro: number;
-            /** Format: int64 */
-            bridge_total_micro: number;
-            /** Format: int64 */
-            diff_micro: number;
-            items: components["schemas"]["CostCompareRow"][];
         };
         AvailabilityHorizon: {
             /** @enum {string} */
@@ -2758,8 +3027,18 @@ export interface components {
             /** Format: int64 */
             hold_default_max_tokens: number;
             max_retries: number;
-            quota_poll_seconds: number;
+            /** @description How often the leader folds new requests into the estimates (default 15). */
+            quota_refresh_seconds: number;
             stale_after_seconds: number;
+            /** @description Models offered to users (normalized names); empty = every served model. Accounts may narrow it. */
+            exposed_models: string[];
+            /** @description Model of availability probes (default claude-sonnet-5-5); accounts may override. */
+            probe_model: string;
+            /** @description Least time between two automatic probes of an account (default 300). */
+            probe_interval_seconds: number;
+            /** @description How often credentials are read from the CPA management API (default 60). */
+            credential_poll_seconds: number;
+            quota_estimator: components["schemas"]["QuotaEstimatorSettings"];
             models_poll_minutes: number;
             price_url: string;
             price_refresh_hours: number;
@@ -2793,6 +3072,28 @@ export interface components {
             /** @description Shortest normalized prompt (characters) put on the blocklist (default 16). */
             safeguard_hash_min_chars: number;
         };
+        /**
+         * @description The quota estimator's parameters, subscription tiers and model multipliers (the
+         *     ported ccbilling settings). A patch replaces the whole object.
+         */
+        QuotaEstimatorSettings: {
+            /** @description Estimation parameters (window_percent, safety_factor, cold_start_blocks, ...). */
+            params: {
+                [key: string]: unknown;
+            };
+            tiers: {
+                id: string;
+                name: string;
+                /** Format: double */
+                weekly_usd: number;
+                /** Format: double */
+                k?: number | null;
+            }[];
+            /** @description Model quota multipliers: enabled, items (id, name, models, manual_multiplier), thresholds. */
+            weights: {
+                [key: string]: unknown;
+            };
+        };
         /** @description Any subset of Settings. */
         SettingsPatch: {
             default_user_concurrency?: number;
@@ -2813,8 +3114,18 @@ export interface components {
             /** Format: int64 */
             hold_default_max_tokens?: number;
             max_retries?: number;
-            quota_poll_seconds?: number;
+            /** @description How often the leader folds new requests into the estimates (default 15). */
+            quota_refresh_seconds?: number;
             stale_after_seconds?: number;
+            /** @description Models offered to users (normalized names); empty = every served model. Accounts may narrow it. */
+            exposed_models?: string[];
+            /** @description Model of availability probes (default claude-sonnet-5-5); accounts may override. */
+            probe_model?: string;
+            /** @description Least time between two automatic probes of an account (default 300). */
+            probe_interval_seconds?: number;
+            /** @description How often credentials are read from the CPA management API (default 60). */
+            credential_poll_seconds?: number;
+            quota_estimator?: components["schemas"]["QuotaEstimatorSettings"];
             models_poll_minutes?: number;
             price_url?: string;
             price_refresh_hours?: number;
@@ -3643,6 +3954,7 @@ export interface components {
         SubscriptionId: string;
         UserId: string;
         AccountId: string;
+        CalibrationId: number;
         EventId: string;
         AppealId: string;
         BlockHash: string;
@@ -5154,13 +5466,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The estimate row. */
+            /** @description The estimate. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CpaQuotaEstimate"];
+                    "application/json": components["schemas"]["QuotaEstimate"];
                 };
             };
             default: components["responses"]["Error"];
@@ -5221,12 +5533,56 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    adminGetAccountCostCompare: {
+    adminCheckAccountCredential: {
         parameters: {
-            query: {
-                from: components["parameters"]["FromRequired"];
-                to: components["parameters"]["ToRequired"];
-                bucket?: "hour" | "day";
+            query?: never;
+            header?: never;
+            path: {
+                accountId: components["parameters"]["AccountId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The health just read. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountHealth"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminProbeAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                accountId: components["parameters"]["AccountId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The probe result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountProbe"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminListAccountProbes: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
             };
             header?: never;
             path: {
@@ -5236,14 +5592,167 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Side-by-side costs, oldest bucket first; buckets with no data on either side are omitted. */
+            /** @description Probes. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CostCompare"];
+                    "application/json": components["schemas"]["AccountProbeList"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminListManagementKeyUses: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                accountId: components["parameters"]["AccountId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Management key uses. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementKeyUseList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminRebuildQuota: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rebuild started. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminGetQuotaWeights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored weight estimate. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaWeights"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminListQuotaCalibrations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Calibrations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaCalibrationList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminStartQuotaCalibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuotaCalibrationStart"];
+            };
+        };
+        responses: {
+            /** @description The started calibration. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaCalibration"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminDeleteQuotaCalibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                calibrationId: components["parameters"]["CalibrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    adminStopQuotaCalibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                calibrationId: components["parameters"]["CalibrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stopped. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

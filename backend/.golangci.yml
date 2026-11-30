@@ -14,6 +14,8 @@ linters:
         - (io.Closer).Close
         - (io.ReadCloser).Close
         - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Conn).Close
         - (*github.com/redis/go-redis/v9.PubSub).Close
         - (*os.File).WriteString
     gocritic:
@@ -25,6 +27,11 @@ linters:
     rules:
       - path: _test\.go
         linters: [errcheck, bodyclose]
+      # The estimator is ported from cpa-quota as is; its errors are
+      # sentences shown to administrators.
+      - path: internal/quota/ccbilling/
+        linters: [staticcheck]
+        text: ST1005
 formatters:
   enable:
     - gofmt

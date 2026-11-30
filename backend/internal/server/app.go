@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 
@@ -28,16 +29,17 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/billing"
 	"github.com/sketchain/oxalate-bridge/backend/internal/config"
 	"github.com/sketchain/oxalate-bridge/backend/internal/cpa"
-	"github.com/sketchain/oxalate-bridge/backend/internal/cpaquota"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
 	"github.com/sketchain/oxalate-bridge/backend/internal/events"
+	"github.com/sketchain/oxalate-bridge/backend/internal/health"
 	"github.com/sketchain/oxalate-bridge/backend/internal/jobs"
 	"github.com/sketchain/oxalate-bridge/backend/internal/keymeter"
 	"github.com/sketchain/oxalate-bridge/backend/internal/metrics"
 	"github.com/sketchain/oxalate-bridge/backend/internal/notify"
 	"github.com/sketchain/oxalate-bridge/backend/internal/outbox"
 	"github.com/sketchain/oxalate-bridge/backend/internal/proxy"
+	"github.com/sketchain/oxalate-bridge/backend/internal/quota"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
 	"github.com/sketchain/oxalate-bridge/backend/internal/rstate"
 	"github.com/sketchain/oxalate-bridge/backend/internal/safeguard"
@@ -92,6 +94,11 @@ type App struct {
 	CPA       *cpa.Client
 	Notify    *notify.Service
 	Safeguard *safeguard.Service
+	// Quota runs the local quota estimator on the bridge's tables.
+	Quota *quota.Service
+	// Health reads credential health from CPA management APIs and probes
+	// accounts CPA cooled.
+	Health *health.Service
 
 	opts     Options
 	reloadDB chan struct{}
@@ -170,20 +177,24 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, opts Options)
 		return nil, fmt.Errorf("sync safeguard blocklist: %w", err)
 	}
 	a.Avail = &avail.Service{Router: a.Router, St: a.St, Log: log}
-	a.Jobs = &jobs.Runner{St: a.St, Store: a.Store, Box: box, CPA: a.CPA, Cat: a.Cat, Router: a.Router, Settings: a.Settings,
-		Prices: a.Prices, Subs: a.Subs, Hub: a.Hub, Log: log, ID: opts.InstanceID, Avail: a.Avail, Notify: a.Notify, Safeguard: a.Safeguard}
-	a.Jobs.RefreshPricesFn = a.refreshPrices
 	transport := opts.Transport
 	if transport == nil {
 		transport = proxy.NewTransport()
 	}
+	a.Quota = quota.New(stdlib.OpenDBFromPool(pool), a.Store.Q, rdb, a.Settings, log, opts.InstanceID, a.St.QuotaKey)
+	a.Health = &health.Service{St: a.St, Store: a.Store, Cat: a.Cat, R: a.Router, CPA: a.CPA, Hub: a.Hub, Log: log,
+		HTTP: &http.Client{Transport: transport, Timeout: 60 * time.Second}, OnAccountError: a.requestCatalogReload}
+	a.Jobs = &jobs.Runner{St: a.St, Store: a.Store, Box: box, CPA: a.CPA, Cat: a.Cat, Router: a.Router, Settings: a.Settings,
+		Prices: a.Prices, Subs: a.Subs, Hub: a.Hub, Log: log, ID: opts.InstanceID, Avail: a.Avail, Notify: a.Notify, Safeguard: a.Safeguard,
+		Quota: a.Quota, Health: a.Health}
+	a.Jobs.RefreshPricesFn = a.refreshPrices
 	meter := &keymeter.Meter{St: a.St, Q: a.Store.Q}
 	a.Proxy = &proxy.Proxy{Auth: a.Auth, Router: a.Router, St: a.St, Settings: a.Settings, Prices: a.Prices, Store: a.Store,
 		Log: log, Transport: transport, ClientIP: a.ClientIP, OnAccountError: a.requestCatalogReload, Meter: meter,
-		OnKeyExhausted: a.Notify.KeyExhausted, Safeguard: a.Safeguard}
+		OnKeyExhausted: a.Notify.KeyExhausted, Safeguard: a.Safeguard, Health: a.Health}
 	a.API = &api.Server{Store: a.Store, St: a.St, Box: box, Settings: a.Settings, Router: a.Router, Cat: a.Cat, Subs: a.Subs,
 		Prices: a.Prices, CPA: a.CPA, Hub: a.Hub, Auth: a.Auth, Log: log, CookieSecure: cfg.CookieSecure,
-		RefreshPrices: a.refreshPrices, Avail: a.Avail, Location: cfg.Location, CPAQuota: &cpaquota.Reader{Pool: pool, Schema: cfg.CPAQuotaSchema},
+		RefreshPrices: a.refreshPrices, Avail: a.Avail, Location: cfg.Location, Quota: a.Quota, Health: a.Health,
 		Meter: meter, ClientIPOf: a.ClientIP, VAPIDSubject: cfg.VAPIDSubject, Notify: a.Notify, Safeguard: a.Safeguard}
 	a.Notify.Subject = func() string { return a.API.VAPIDSubjectInEffect() }
 	a.Proxy.Status = func(ctx context.Context, info authcache.Info) (any, error) { return a.API.KeyStatusOf(ctx, info) }
@@ -254,10 +265,6 @@ func (a *App) checkEnvironment(ctx context.Context) {
 		if policy := res["maxmemory-policy"]; policy != "" && policy != "noeviction" {
 			a.Log.Warn("redis maxmemory-policy is not noeviction; balance and quota keys may be evicted", "policy", policy)
 		}
-	}
-	var reg *string
-	if err := a.Pool.QueryRow(ctx, "SELECT to_regclass($1)::text", a.Cfg.CPAQuotaSchema+".estimates").Scan(&reg); err == nil && reg == nil {
-		a.Log.Warn("cpa-quota tables not found in this database", "schema", a.Cfg.CPAQuotaSchema)
 	}
 }
 

@@ -42,22 +42,23 @@
 
 **目标**：用真实账号跑通全链路，确认演示数据之外的真实数据口径正确。
 
-- 在测试实例上装好 cpa-quota 和 cpa-stego-guard 插件，挂真号（至少两个 Claude 账号），桥按正式配置接入。
-- 核对额度数据：`/quota` 的 5h / 7d 已用百分比、总额、重置时间与 Claude 官方显示一致；本地窗口重置、stale 判定、cooldown 在真实节奏下表现正常。
-- 核对 k 值：面板显示的 k 与 cpa-quota `/quota` 的 `accounts[0].k`（以及估算表）一致，并观察几天的 k 趋势是否合理。
+- 测试实例上的 CPA 按 README「CPA 配置要求」配置（`passthrough-headers: true`、`routing.retry.request-retry: 0`，需要时开管理密钥和 `allow-remote`），只装 cpa-stego-guard 插件，挂真号（至少两个 Claude 账号，一 CPA 一号）。
+- **联调实测三种响应是否都带 unified 头**：非流式 200、流式、429 错误响应都要确认 CPA 透传了 `anthropic-ratelimit-unified-5h-*` / `-7d-*`；同时确认这些头和 `anthropic-organization-id` 没有漏给客户端。
+- 实测 CPA 流中途拒绝的返回形式，确认 safeguard 计费口径。
+- 核对额度：面板的 5h / 7d 已用百分比、重置时间与 Claude 官方显示一致；k 值和总额在冷启动结束后是否合理，观察几天的 k 趋势。
 - 核对缓存命中：Claude Code 长会话下缓存读写 token 的拆分、缓存命中率统计与上游账单一致；1h cache ttl 的会话粘性是否生效。
-- 成本对比：用账号详情的 cost-compare 对比 cpa-quota `requests.cost_usd` 与桥的 `upstream_cost`，差异控制在可解释范围（未经过桥的请求、按开始时间分桶等）。
-- 验证推送：账号 401/403、stale、额度用满在真实情况下是否按预期只推一次。
+- 管理密钥：凭证轮询、401/403 判定、冷却账号探测在真实节奏下的表现；确认 CPA 端口没有暴露到公网。
+- 验证推送：账号凭证问题、stale、额度用满在真实情况下是否按预期只推一次。
 - 把发现的问题记成 issue，联调结论写进 README 的「已知限制」或运维说明。
 
 ## 3. 正式部署
 
 **目标**：在 VPS 上长期运行，有域名、TLS 和数据备份。
 
-- VPS 上用 docker compose 部署（bridge、PostgreSQL、Redis；cpa-quota 与桥共用 PG），镜像使用 `ghcr.io/sketchain/oxalate-bridge` 的固定版本标签，不用 `latest`。
+- VPS 上用 docker compose 部署（bridge、PostgreSQL、Redis），镜像使用 `ghcr.io/sketchain/oxalate-bridge` 的固定版本标签，不用 `latest`。
 - 域名与 TLS：反向代理（Caddy 或 Nginx）自动签发证书，面板与转发可以同域或分两个子域；正确设置 `BRIDGE_TRUSTED_PROXIES`、`BRIDGE_COOKIE_SECURE=true`；`BRIDGE_VAPID_SUBJECT` 填真实联系邮箱。
 - 密钥：`BRIDGE_SECRET_KEY` 等放在 `.env`（权限 600，不进仓库）并离线备份——丢失后已加密的上游密钥和 VAPID 私钥都无法解密。
 - Redis：`maxmemory-policy noeviction`，开启 AOF。
-- PG 定时备份：每天 `pg_dump`（含 bridge 与 cpa-quota 两个 schema）压缩后保留最近 N 天，同步一份到异地（对象存储）；写好恢复步骤并实际演练一次。
+- PG 定时备份：每天 `pg_dump`（bridge schema）压缩后保留最近 N 天，同步一份到异地（对象存储）；写好恢复步骤并实际演练一次。
 - 监控：`/healthz`、`/readyz` 接入外部探活；`/metrics` 只在内网暴露，按需接 Prometheus / Grafana（可以用只读管理 API token 拉面板数据）。
 - 升级流程：先备份，再拉新镜像滚动重启（先停旧副本再起新副本，见各版本 Changelog）。

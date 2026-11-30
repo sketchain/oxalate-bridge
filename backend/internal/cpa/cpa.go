@@ -1,12 +1,13 @@
-// Package cpa talks to CLIProxyAPI instances: the cpa-quota plugin's quota
-// endpoint and the model list. It also defines the quota snapshot the bridge
-// keeps per account and the local window-reset rule.
+// Package cpa talks to CLIProxyAPI instances: the model list and the
+// management API (credential health, cooldown reset). It also defines the
+// quota snapshot the bridge keeps per account and the local window-reset
+// rule.
 package cpa
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,8 +16,11 @@ import (
 	"time"
 )
 
-// QuotaPath is the cpa-quota plugin's read-only quota endpoint.
-const QuotaPath = "/v0/resource/plugins/cpa-quota/quota"
+// Management API paths (CPA v8).
+const (
+	CredentialsPath   = "/v8/management/credentials"
+	CooldownResetPath = "/v8/management/routing/cooldown/reset"
+)
 
 // Window is a five_hour or week window of the quota contract.
 type Window struct {
@@ -38,21 +42,6 @@ type Account struct {
 	K        *float64 `json:"k,omitempty"`
 	FiveHour *Window  `json:"five_hour"`
 	Week     *Window  `json:"week"`
-}
-
-// QuotaResponse is the quota endpoint response (cpa-quota v0.1.0).
-type QuotaResponse struct {
-	Plugin   string `json:"plugin"`
-	Version  string `json:"version"`
-	Instance string `json:"instance"`
-	Tier     string `json:"tier"`
-	Database struct {
-		Status string `json:"status"`
-	} `json:"database"`
-	Estimates struct {
-		Loaded bool `json:"loaded"`
-	} `json:"estimates"`
-	Accounts []Account `json:"accounts"`
 }
 
 // Client calls CPA instances.
@@ -84,48 +73,98 @@ func joinURL(base, path string) (string, error) {
 }
 
 func (c *Client) get(ctx context.Context, base, path, token string, out any) error {
+	return c.do(ctx, http.MethodGet, base, path, token, nil, out)
+}
+
+func (c *Client) do(ctx context.Context, method, base, path, token string, in, out any) error {
 	target, err := joinURL(base, path)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		snippet := string(body)
+		snippet := string(raw)
 		if len(snippet) > 300 {
 			snippet = snippet[:300]
 		}
 		return &HTTPError{Status: resp.StatusCode, Body: snippet}
 	}
-	if err := json.Unmarshal(body, out); err != nil {
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("decode %s: %w", path, err)
 	}
 	return nil
 }
 
-// Quota fetches the cpa-quota estimate.
-func (c *Client) Quota(ctx context.Context, base, token string) (*QuotaResponse, error) {
-	var out QuotaResponse
-	if err := c.get(ctx, base, QuotaPath, token, &out); err != nil {
+// RefreshError is the last token refresh failure of a credential.
+type RefreshError struct {
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	HTTPStatus int    `json:"http_status"`
+}
+
+// Credential is one credential in the management API's credential list.
+type Credential struct {
+	ID             string        `json:"id"`
+	AuthIndex      string        `json:"auth_index"`
+	Name           string        `json:"name"`
+	Provider       string        `json:"provider"`
+	Status         string        `json:"status"`
+	StatusMessage  string        `json:"status_message"`
+	Disabled       bool          `json:"disabled"`
+	Unavailable    bool          `json:"unavailable"`
+	NextRetryAfter *time.Time    `json:"next_retry_after"`
+	RequiresSignIn bool          `json:"requires_sign_in"`
+	RefreshError   *RefreshError `json:"refresh_error"`
+	QuotaBlocked   bool          `json:"quota_blocked"`
+}
+
+// Credentials lists the instance's credentials (all when authIndex is empty).
+func (c *Client) Credentials(ctx context.Context, base, managementKey, authIndex string) ([]Credential, error) {
+	path := CredentialsPath
+	if authIndex != "" {
+		path += "?auth_index=" + url.QueryEscape(authIndex)
+	}
+	var out struct {
+		Files []Credential `json:"files"`
+	}
+	if err := c.get(ctx, base, path, managementKey, &out); err != nil {
 		return nil, err
 	}
-	if len(out.Accounts) == 0 {
-		return nil, errors.New("quota response lists no account")
-	}
-	return &out, nil
+	return out.Files, nil
+}
+
+// ResetCooldown clears a credential's cooldown and model states; it never
+// clears a disabled credential.
+func (c *Client) ResetCooldown(ctx context.Context, base, managementKey, authIndex string) error {
+	return c.do(ctx, http.MethodPost, base, CooldownResetPath, managementKey, map[string]string{"auth_index": authIndex}, nil)
 }
 
 // Models fetches the model ids an instance serves (/v1/models).
@@ -155,7 +194,6 @@ type Snapshot struct {
 	FailingSince   time.Time `json:"failing_since,omitzero"`
 	DatabaseStatus string    `json:"database_status"`
 	EstimatesReady bool      `json:"estimates_loaded"`
-	Instance       string    `json:"instance"`
 	Tier           string    `json:"tier"`
 	Account        Account   `json:"account"`
 	HasData        bool      `json:"has_data"`

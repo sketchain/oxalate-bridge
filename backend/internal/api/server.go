@@ -20,11 +20,12 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/avail"
 	"github.com/sketchain/oxalate-bridge/backend/internal/billing"
 	"github.com/sketchain/oxalate-bridge/backend/internal/cpa"
-	"github.com/sketchain/oxalate-bridge/backend/internal/cpaquota"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
 	"github.com/sketchain/oxalate-bridge/backend/internal/events"
+	"github.com/sketchain/oxalate-bridge/backend/internal/health"
 	"github.com/sketchain/oxalate-bridge/backend/internal/keymeter"
 	"github.com/sketchain/oxalate-bridge/backend/internal/notify"
+	"github.com/sketchain/oxalate-bridge/backend/internal/quota"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
 	"github.com/sketchain/oxalate-bridge/backend/internal/rstate"
 	"github.com/sketchain/oxalate-bridge/backend/internal/safeguard"
@@ -55,8 +56,11 @@ type Server struct {
 	VAPIDSubject string
 	// Notify sends Web Push notifications.
 	Notify *notify.Service
-	// CPAQuota reads the cpa-quota plugin's tables (read only).
-	CPAQuota *cpaquota.Reader
+	// Quota runs the local quota estimator (admin writes go through its
+	// advisory lock; reads come from the tables it stored).
+	Quota *quota.Service
+	// Health reads credential health from CPA management APIs and probes.
+	Health *health.Service
 	// Avail serves the cached availability snapshot.
 	Avail *avail.Service
 	// Location is the server time zone used to cut days (admin overview).

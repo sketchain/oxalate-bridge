@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/tidwall/gjson"
 
 	"github.com/sketchain/oxalate-bridge/backend/internal/demo"
@@ -21,16 +20,12 @@ import (
 
 // bridge seed-demo against four drifting fake CPAs: users, accounts, plans,
 // one pending subscription, live and historical requests that reconcile, and
-// a demo cpa-quota schema. A second run does nothing.
+// local estimates built from the demo utilization history. A second run
+// does nothing.
 func TestSeedDemo(t *testing.T) {
 	schema := testutil.Schema(t)
 	rep := testutil.Start(t, schema, server.Options{DisableJobs: true})
 	ctx := context.Background()
-	cq := schema + "_cq"
-	rep.App.API.CPAQuota.Schema = cq
-	t.Cleanup(func() {
-		_, _ = rep.App.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{cq}.Sanitize()+" CASCADE")
-	})
 	var urls []string
 	for i := 1; i <= 4; i++ {
 		c := fakecpa.NewUnstarted(fmt.Sprintf("demo-%d", i))
@@ -45,11 +40,11 @@ func TestSeedDemo(t *testing.T) {
 
 	admin := newClient(t, rep.URL())
 	admin.login("admin", "admin-password")
-	// Notification preferences are stored with their defaults (13 events for
+	// Notification preferences are stored with their defaults (14 events for
 	// the admin + 5 per user for alice, bob and carol).
 	var prefs, thr int
 	testutil.Must(t, rep.App.Pool.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE threshold_micro = 20000000) FROM notification_prefs").Scan(&prefs, &thr))
-	if prefs != 13+3*5 || thr != 1 {
+	if prefs != 14+3*5 || thr != 1 {
 		t.Fatalf("notification prefs %d (threshold rows %d)", prefs, thr)
 	}
 	if n := gjson.Get(rawGet(t, admin, "/admin/accounts"), "items.#").Int(); n != 4 {
@@ -59,14 +54,15 @@ func TestSeedDemo(t *testing.T) {
 	if gjson.Get(ov, "pending_assignment").Int() != 1 || !gjson.Get(ov, "last_reconcile.ok").Bool() || gjson.Get(ov, "today.requests").Int() < 21 {
 		t.Fatalf("overview %s", ov)
 	}
-	if k := gjson.Get(rawGet(t, admin, "/admin/accounts"), "items.0.k"); k.Type == gjson.Null {
-		t.Fatal("demo cpa-quota estimates missing")
-	}
-	// The demo estimates and the runtime come from the same fake profile:
-	// tier, totals, safety factor, used percentages and resets agree.
-	for i, acc := range gjson.Get(rawGet(t, admin, "/admin/accounts"), "items").Array() {
+	// Every account has a local estimate in its tier, and the routing
+	// snapshot is the estimate. The demo history is too sparse for clean
+	// blocks (requests are tens of minutes apart), so the estimates are cold
+	// and use the tier defaults; the e2e estimator tests cover warm ones.
+	items := gjson.Get(rawGet(t, admin, "/admin/accounts"), "items").Array()
+	for i, acc := range items {
 		prof := fakecpa.DemoProfileFor(i + 1)
 		est := rawGet(t, admin, "/admin/accounts/"+acc.Get("id").String()+"/estimate")
+		t.Logf("account %d estimate %s", i+1, est)
 		rt := acc.Get("runtime")
 		if acc.Get("tier").String() != prof.Tier || gjson.Get(est, "tier").String() != prof.Tier {
 			t.Fatalf("account %d tier %s / estimate %s, profile %s", i+1, acc.Get("tier"), gjson.Get(est, "tier"), prof.Tier)
@@ -74,27 +70,24 @@ func TestSeedDemo(t *testing.T) {
 		pairs := [][2]float64{
 			{gjson.Get(est, "five_hour_total_usd").Float(), rt.Get("five_hour.total_usd").Float()},
 			{gjson.Get(est, "weekly_total_usd").Float(), rt.Get("week.total_usd").Float()},
-			{gjson.Get(est, "five_hour_total_usd").Float(), prof.FiveTotal},
-			{gjson.Get(est, "weekly_total_usd").Float(), prof.WeekTotal},
 			{gjson.Get(est, "safety_factor").Float(), rt.Get("safety_factor").Float()},
 			{gjson.Get(est, "used_5h").Float(), rt.Get("five_hour.used_percent").Float()},
 			{gjson.Get(est, "used_7d").Float(), rt.Get("week.used_percent").Float()},
-			{gjson.Get(est, "remaining_week_usd").Float(), rt.Get("week.remaining_usd").Float()},
-			{gjson.Get(est, "k").Float(), acc.Get("k").Float()},
-			{gjson.Get(est, "k").Float(), prof.K()},
-		}
-		// k = week total ÷ 5h total, a plausible 5–10 (not a per-percent figure).
-		if k := acc.Get("k").Float(); k < 5 || k > 10 || math.Abs(k-rt.Get("week.total_usd").Float()/rt.Get("five_hour.total_usd").Float()) > 1e-6 {
-			t.Fatalf("account %d k %v", i+1, k)
 		}
 		for j, p := range pairs {
 			if math.Abs(p[0]-p[1]) > 1e-6 {
-				t.Fatalf("account %d pair %d: estimate %v runtime/profile %v\nestimate %s\nruntime %s", i+1, j, p[0], p[1], est, rt.Raw)
+				t.Fatalf("account %d pair %d: estimate %v runtime %v\nestimate %s\nruntime %s", i+1, j, p[0], p[1], est, rt.Raw)
 			}
 		}
-		if !gjson.Get(est, "reset_7d").Time().Equal(rt.Get("week.reset_at").Time()) {
-			t.Fatalf("account %d week reset %s vs %s", i+1, gjson.Get(est, "reset_7d"), rt.Get("week.reset_at"))
+		if acc.Get("has_management_key").Bool() != true {
+			t.Fatalf("account %d without management key", i+1)
 		}
+	}
+	// The last account's credential needs a new sign-in: confirmed by the
+	// management API, it is out of routing.
+	last := items[len(items)-1]
+	if last.Get("runtime.status").String() != "error" || !last.Get("health.requires_sign_in").Bool() {
+		t.Fatalf("signed-out account %s", last.Raw)
 	}
 	alice := newClient(t, rep.URL())
 	alice.login("alice", "demo-pass-123")

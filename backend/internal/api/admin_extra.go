@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,7 +13,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/sketchain/oxalate-bridge/backend/internal/billing"
-	"github.com/sketchain/oxalate-bridge/backend/internal/cpaquota/cqsql"
 	"github.com/sketchain/oxalate-bridge/backend/internal/db/sqlc"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
 	"github.com/sketchain/oxalate-bridge/backend/internal/settle"
@@ -77,8 +77,9 @@ func (s *Server) fillSold(ctx context.Context, a *Account, st *router.AccountSta
 	}
 }
 
-// fillK sets each account's k: the /quota response's accounts[0].k first,
-// else the cpa-quota estimate's k (one query). Neither leaves k null.
+// fillK sets each account's k from the routing snapshot (the local
+// estimate), else from the stored estimates (one query). Neither leaves k
+// null.
 func (s *Server) fillK(ctx context.Context, items []Account) {
 	missing := 0
 	for i := range items {
@@ -89,28 +90,25 @@ func (s *Server) fillK(ctx context.Context, items []Account) {
 		}
 		missing++
 	}
-	if s.CPAQuota == nil || missing == 0 {
+	if missing == 0 {
 		return
 	}
-	ks := map[string]float64{}
-	err := s.CPAQuota.Read(ctx, func(ctx context.Context, q *cqsql.Queries) error {
-		rows, err := q.ListEstimateK(ctx)
-		for _, r := range rows {
-			if r.K != nil {
-				ks[r.Instance+"\x00"+r.AuthIndex] = *r.K
-			}
-		}
-		return err
-	})
+	rows, err := s.Store.Q.ListQuotaEstimateK(ctx)
 	if err != nil {
-		s.Log.Debug("cpa-quota k", "err", err)
+		s.Log.Debug("estimate k", "err", err)
 		return
+	}
+	ks := map[uuid.UUID]float64{}
+	for _, r := range rows {
+		if r.K != nil {
+			ks[r.AccountID] = *r.K
+		}
 	}
 	for i := range items {
 		if items[i].K.IsSpecified() && !items[i].K.IsNull() {
 			continue
 		}
-		if k, ok := ks[items[i].Instance+"\x00"+items[i].AuthIndex]; ok {
+		if k, ok := ks[items[i].Id]; ok {
 			items[i].K = nullable.NewNullableWithValue(k)
 		}
 	}
@@ -120,10 +118,12 @@ func (s *Server) fillK(ctx context.Context, items []Account) {
 
 // AdminValidateAccount implements POST /admin/accounts/validate.
 func (s *Server) AdminValidateAccount(ctx context.Context, req AdminValidateAccountRequestObject) (AdminValidateAccountResponseObject, error) {
-	if req.Body == nil || req.Body.BaseUrl == "" || req.Body.CpaKey == "" || req.Body.QuotaToken == "" {
-		return nil, badRequest("base_url, cpa_key and quota_token are required")
+	if req.Body == nil || req.Body.BaseUrl == "" || req.Body.CpaKey == "" {
+		return nil, badRequest("base_url and cpa_key are required")
 	}
-	v := s.validateAccount(ctx, req.Body.BaseUrl, req.Body.CpaKey, req.Body.QuotaToken)
+	b := req.Body
+	v := s.validateAccount(ctx, uuid.Nil, strings.TrimRight(b.BaseUrl, "/"), b.CpaKey, strings.TrimSpace(deref(b.ManagementKey, "")),
+		strings.TrimSpace(deref(b.AuthIndex, "")), "account_validate")
 	return AdminValidateAccount200JSONResponse(v.result), nil
 }
 

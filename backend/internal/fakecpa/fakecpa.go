@@ -1,12 +1,15 @@
-// Package fakecpa is a fake CLIProxyAPI instance (with the cpa-quota v0.1.0
-// plugin) serving one Claude subscription account: /quota, /v1/models and the
-// Claude Messages endpoints with usage (JSON or SSE) and the unified
-// rate-limit response headers. A prompt containing a refusal marker (see
-// RefuseMarker) gets a safeguard refusal instead of an answer. Tests start it with New; cmd/fakecpa runs several of them
-// standalone for local development (Drift mode).
+// Package fakecpa is a fake CLIProxyAPI instance serving one Claude
+// subscription account: /v1/models, the Claude Messages endpoints with usage
+// (JSON or SSE) and the unified rate-limit response headers Claude sends
+// (CPA forwards them with passthrough-headers: true), plus the management
+// API's credential list and cooldown reset. A prompt containing a refusal
+// marker (see RefuseMarker) gets a safeguard refusal instead of an answer.
+// Tests start it with New; cmd/fakecpa runs several of them standalone for
+// local development (Drift mode).
 package fakecpa
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -28,8 +32,9 @@ type Reply struct {
 	Header map[string]string
 }
 
-// Request is a recorded relay request.
+// Request is a recorded relay or management request.
 type Request struct {
+	Method string
 	Path   string
 	Header http.Header
 	Body   []byte
@@ -40,34 +45,69 @@ type Usage struct {
 	Input, Output, CacheRead, CacheWrite, Reasoning int64
 }
 
+// RefreshError is a credential's last token refresh failure, as the
+// management API reports it.
+type RefreshError struct {
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	HTTPStatus int    `json:"http_status"`
+}
+
+// Credential is the instance's Claude credential as GET
+// /v8/management/credentials lists it.
+type Credential struct {
+	ID             string        `json:"id"`
+	AuthIndex      string        `json:"auth_index"`
+	Name           string        `json:"name"`
+	Provider       string        `json:"provider"`
+	Status         string        `json:"status"`
+	StatusMessage  string        `json:"status_message"`
+	Disabled       bool          `json:"disabled"`
+	Unavailable    bool          `json:"unavailable"`
+	NextRetryAfter *time.Time    `json:"next_retry_after"`
+	RequiresSignIn bool          `json:"requires_sign_in"`
+	RefreshError   *RefreshError `json:"refresh_error"`
+	QuotaBlocked   bool          `json:"quota_blocked"`
+}
+
+// cooling reports whether CPA would refuse to use the credential now.
+func (c Credential) cooling(now time.Time) bool {
+	return c.Disabled || c.Unavailable || c.QuotaBlocked || c.RequiresSignIn ||
+		(c.NextRetryAfter != nil && c.NextRetryAfter.After(now))
+}
+
 // CPA is a fake instance.
 type CPA struct {
-	Server     *httptest.Server
-	Key        string
-	QuotaToken string
-	Instance   string
-	Tier       string
-	AuthIndex  string
-	Models     []string
-	Usage      Usage
+	Server *httptest.Server
+	// Instance names the fake; keys and the credential derive from it.
+	Instance string
+	Key      string
+	// ManagementKey is the management API's secret key ("" disables the
+	// management API, as CPA does without management.secret-key).
+	ManagementKey string
+	Models        []string
+	Usage         Usage
+	// Credential is what the management API reports; a disabled, cooling
+	// or signed-out credential makes relay calls fail with CPA's own
+	// auth_unavailable refusal.
+	Credential Credential
+	// OrganizationID is sent in anthropic-organization-id, as Claude does.
+	OrganizationID string
 
-	mu       sync.Mutex
-	replies  []Reply
-	requests []Request
-	// FiveUsed / WeekUsed / totals drive the quota response.
+	mu         sync.Mutex
+	replies    []Reply
+	requests   []Request
+	management []Request
+	// CooldownResets counts POST /v8/management/routing/cooldown/reset calls.
+	CooldownResets int
+	// FiveUsed / WeekUsed (percent) and the resets drive the unified
+	// headers; the totals (USD per full window) drive Drift accounting.
 	FiveUsed, WeekUsed   float64
 	FiveTotal, WeekTotal float64
 	FiveReset, WeekReset time.Time
-	State                string
-	DatabaseStatus       string
-	// OmitK reports accounts[0].k as null (cold start, no k yet).
-	OmitK bool
-	// NoAccounts makes /quota list no account (cpa-quota without
-	// auth_indexes before the account's first request).
-	NoAccounts bool
-	// Safety is the reported safety factor (0 = 0.9).
-	Safety      float64
-	QuotaStatus int
+	// ManagementStatus makes the management API answer with this status
+	// (0 = normal).
+	ManagementStatus int
 
 	// BaseURL is the address of a fake served without httptest (standalone).
 	BaseURL string
@@ -90,12 +130,24 @@ func New(instance string) *CPA {
 // http.Handler and set BaseURL.
 func NewUnstarted(instance string) *CPA {
 	now := time.Now().UTC()
-	c := &CPA{Key: "cpa-key-" + instance, QuotaToken: "quota-" + instance, Instance: instance, Tier: "max5x",
-		AuthIndex: "acct-" + instance, Models: []string{"claude-opus-4-8", "claude-sonnet-4.6"},
-		Usage:    Usage{Input: 100, Output: 50, CacheRead: 1000, CacheWrite: 200},
-		FiveUsed: 10, WeekUsed: 20, FiveTotal: 10, WeekTotal: 100, State: "estimated", DatabaseStatus: "ok",
+	sum := sha256.Sum256([]byte("fakecpa/" + instance))
+	org, _ := uuid.FromBytes(sum[:16])
+	c := &CPA{Instance: instance, Key: "cpa-key-" + instance, ManagementKey: "mgmt-key-" + instance,
+		Models: []string{"claude-opus-4-8", "claude-sonnet-4.6"},
+		Usage:  Usage{Input: 100, Output: 50, CacheRead: 1000, CacheWrite: 200},
+		Credential: Credential{ID: "claude-" + instance + ".json", AuthIndex: "acct-" + instance, Name: "claude-" + instance + ".json",
+			Provider: "claude", Status: "active"},
+		OrganizationID: org.String(),
+		FiveUsed:       10, WeekUsed: 20, FiveTotal: 10, WeekTotal: 100,
 		FiveReset: now.Add(3 * time.Hour).Truncate(time.Second), WeekReset: now.Add(4 * 24 * time.Hour).Truncate(time.Hour)}
 	return c
+}
+
+// AuthIndex is the credential's auth index.
+func (c *CPA) AuthIndex() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Credential.AuthIndex
 }
 
 // ServeHTTP serves the fake.
@@ -130,7 +182,14 @@ func (c *CPA) Requests() []Request {
 	return append([]Request(nil), c.requests...)
 }
 
-// Set changes quota fields under the lock.
+// ManagementRequests returns recorded management API requests.
+func (c *CPA) ManagementRequests() []Request {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]Request(nil), c.management...)
+}
+
+// Set changes fields under the lock.
 func (c *CPA) Set(f func(c *CPA)) {
 	c.mu.Lock()
 	f(c)
@@ -138,14 +197,14 @@ func (c *CPA) Set(f func(c *CPA)) {
 }
 
 func (c *CPA) auth(r *http.Request, token string) bool {
-	return r.Header.Get("Authorization") == "Bearer "+token
+	return token != "" && r.Header.Get("Authorization") == "Bearer "+token
 }
 
 func (c *CPA) serve(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/_fake/healthz":
+	switch {
+	case r.URL.Path == "/_fake/healthz":
 		w.WriteHeader(http.StatusNoContent)
-	case "/_fake/ratio_config":
+	case r.URL.Path == "/_fake/ratio_config":
 		// Development only: a ratio table for the bridge's price_url.
 		if !c.Drift {
 			http.NotFound(w, r)
@@ -153,32 +212,30 @@ func (c *CPA) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, RatioTable)
-	case "/_fake/quota-status":
-		// Development control (standalone only): make /quota answer with the
-		// given status, e.g. 503 to turn the account stale.
+	case r.URL.Path == "/_fake/credential":
+		// Development control (standalone only): change the credential the
+		// management API reports, e.g. {"requires_sign_in":true}.
 		if !c.Drift || r.Method != http.MethodPost {
 			http.NotFound(w, r)
 			return
 		}
-		code, _ := strconv.Atoi(r.URL.Query().Get("code"))
-		c.Set(func(c *CPA) { c.QuotaStatus = code })
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		var err error
+		c.Set(func(c *CPA) {
+			next := c.Credential
+			if err = json.Unmarshal(body, &next); err == nil {
+				next.AuthIndex, next.ID, next.Provider = c.Credential.AuthIndex, c.Credential.ID, c.Credential.Provider
+				c.Credential = next
+			}
+		})
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
-	case "/v0/resource/plugins/cpa-quota/quota":
-		if !c.auth(r, c.QuotaToken) {
-			writeJSON(w, 401, map[string]any{"error": map[string]any{"code": "unauthorized", "message": "bad token"}})
-			return
-		}
-		c.mu.Lock()
-		c.rollover(time.Now().UTC())
-		status := c.QuotaStatus
-		body := c.quotaBody()
-		c.mu.Unlock()
-		if status != 0 && status != 200 {
-			writeJSON(w, status, map[string]any{"error": "down"})
-			return
-		}
-		writeJSON(w, 200, body)
-	case "/v1/models":
+	case strings.HasPrefix(r.URL.Path, "/v8/management/") || strings.HasPrefix(r.URL.Path, "/v0/management/"):
+		c.manage(w, r)
+	case r.URL.Path == "/v1/models":
 		if !c.auth(r, c.Key) {
 			writeJSON(w, 401, map[string]any{"error": "bad key"})
 			return
@@ -193,50 +250,47 @@ func (c *CPA) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *CPA) safety() float64 {
-	if c.Safety > 0 {
-		return c.Safety
+// manage serves the management API endpoints the bridge uses.
+func (c *CPA) manage(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	c.mu.Lock()
+	c.management = append(c.management, Request{Method: r.Method, Path: r.URL.RequestURI(), Header: r.Header.Clone(), Body: body})
+	key, status, cred := c.ManagementKey, c.ManagementStatus, c.Credential
+	c.mu.Unlock()
+	if key == "" {
+		// CPA without management.secret-key serves no management API.
+		http.NotFound(w, r)
+		return
 	}
-	return 0.9
-}
-
-func (c *CPA) quotaBody() map[string]any {
-	sf := c.safety()
-	var k any
-	if c.FiveTotal > 0 && !c.OmitK {
-		k = c.WeekTotal / c.FiveTotal
+	if !c.auth(r, key) {
+		writeJSON(w, 401, map[string]any{"error": "invalid management key"})
+		return
 	}
-	now := time.Now().UTC()
-	window := func(used, total float64, reset time.Time) map[string]any {
-		return map[string]any{"used_percent": used, "reset_at": reset.Format(time.RFC3339), "total_usd": total,
-			"remaining_usd": sf * total * (1 - used/100),
-			"forecast": map[string]any{"source": "none", "per_hour_percent": 0, "outcome": "unknown", "exhausts_at": nil,
-				"lookback_seconds": 0}}
+	if status != 0 && status != 200 {
+		writeJSON(w, status, map[string]any{"error": "management API unavailable"})
+		return
 	}
-	kSource := "auto"
-	if k == nil {
-		kSource = "none"
-	}
-	accounts := []map[string]any{}
-	if !c.NoAccounts {
-		accounts = append(accounts, map[string]any{
-			"auth_index": c.AuthIndex, "tier": c.Tier, "state": c.State, "k": k, "k_source": kSource, "k_auto": k,
-			"totals_from": "estimated", "safety_factor": sf,
-			"observed_at": now.Add(-time.Minute).Format(time.RFC3339),
-			"five_hour":   window(c.FiveUsed, c.FiveTotal, c.FiveReset),
-			"week":        window(c.WeekUsed, c.WeekTotal, c.WeekReset),
-			"estimate": map[string]any{"ratio": 0, "usd_per_point": 0, "clean_blocks": 0, "total_blocks": 0, "cold_start_blocks": 0,
-				"segments": 0, "excluded_segments": 0, "voided_segments": 0, "basis": "raw", "estimated_at": now.Format(time.RFC3339)},
-			"model_weights": map[string]any{"enabled": false, "basis": "raw", "suggestions": []any{}},
+	switch {
+	case r.URL.Path == "/v8/management/credentials" && r.Method == http.MethodGet:
+		files := []Credential{}
+		if q := r.URL.Query().Get("auth_index"); q == "" || q == cred.AuthIndex {
+			files = append(files, cred)
+		}
+		writeJSON(w, 200, map[string]any{"files": files})
+	case r.URL.Path == "/v8/management/routing/cooldown/reset" && r.Method == http.MethodPost:
+		if gjson.GetBytes(body, "auth_index").String() != cred.AuthIndex {
+			writeJSON(w, 404, map[string]any{"error": "credential not found"})
+			return
+		}
+		c.Set(func(c *CPA) {
+			c.CooldownResets++
+			if !c.Credential.Disabled {
+				c.Credential.Unavailable, c.Credential.QuotaBlocked, c.Credential.NextRetryAfter = false, false, nil
+			}
 		})
-	}
-	return map[string]any{
-		"plugin": "cpa-quota", "version": "0.1.0", "instance": c.Instance, "generated_at": now.Format(time.RFC3339Nano),
-		"tier":        c.Tier,
-		"price_table": map[string]any{"source_url": "", "origin": "none", "updated_at": nil, "models": 0, "last_attempt_at": nil},
-		"database":    map[string]any{"status": c.DatabaseStatus, "pending_writes": 0, "dropped_writes": 0, "schema_version": 1},
-		"estimates":   map[string]any{"loaded": true, "estimated_at": now.Format(time.RFC3339)},
-		"accounts":    accounts,
+		writeJSON(w, 200, map[string]any{"status": "ok"})
+	default:
+		http.NotFound(w, r)
 	}
 }
 
@@ -261,18 +315,42 @@ func (u Usage) cost() float64 {
 	return (float64(u.Input)*15 + float64(u.Output)*75 + float64(u.CacheRead)*1.5 + float64(u.CacheWrite)*18.75) / 1e6
 }
 
-// rateLimitHeaders are the unified rate-limit headers Claude subscriptions
-// report on every response. The caller holds the lock.
-func (c *CPA) rateLimitHeaders(h http.Header) {
-	status := "allowed"
-	if c.FiveUsed >= 100 || c.WeekUsed >= 100 {
-		status = "rejected"
+// rateLimitHeaders are the headers a Claude subscription response carries:
+// the unified limit's overall and per-window status, utilization (a
+// fraction) and reset (Unix seconds), the representative claim, overage
+// state, the organization and a request id. The caller holds the lock.
+func (c *CPA) rateLimitHeaders(h http.Header, now time.Time) {
+	windowStatus := func(used float64) string {
+		switch {
+		case used >= 100:
+			return "rejected"
+		case used >= 80:
+			return "allowed_warning"
+		}
+		return "allowed"
+	}
+	five, week := windowStatus(c.FiveUsed), windowStatus(c.WeekUsed)
+	status, claim, reset := five, "five_hour", c.FiveReset
+	if c.WeekUsed > c.FiveUsed || week == "rejected" {
+		status, claim, reset = week, "seven_day", c.WeekReset
+	}
+	if five == "rejected" {
+		status, claim, reset = five, "five_hour", c.FiveReset
 	}
 	h.Set("anthropic-ratelimit-unified-status", status)
+	h.Set("anthropic-ratelimit-unified-reset", strconv.FormatInt(reset.Unix(), 10))
+	h.Set("anthropic-ratelimit-unified-representative-claim", claim)
+	h.Set("anthropic-ratelimit-unified-fallback-percentage", "0.5")
+	h.Set("anthropic-ratelimit-unified-5h-status", five)
 	h.Set("anthropic-ratelimit-unified-5h-utilization", strconv.FormatFloat(min(c.FiveUsed, 100)/100, 'f', 4, 64))
 	h.Set("anthropic-ratelimit-unified-5h-reset", strconv.FormatInt(c.FiveReset.Unix(), 10))
+	h.Set("anthropic-ratelimit-unified-7d-status", week)
 	h.Set("anthropic-ratelimit-unified-7d-utilization", strconv.FormatFloat(min(c.WeekUsed, 100)/100, 'f', 4, 64))
 	h.Set("anthropic-ratelimit-unified-7d-reset", strconv.FormatInt(c.WeekReset.Unix(), 10))
+	h.Set("anthropic-ratelimit-unified-overage-status", "rejected")
+	h.Set("anthropic-ratelimit-unified-overage-disabled-reason", "org_level_disabled")
+	h.Set("anthropic-organization-id", c.OrganizationID)
+	h.Set("request-id", fmt.Sprintf("req_fake%d", now.UnixNano()))
 }
 
 // account records a successful call's usage (Drift mode). The caller holds
@@ -299,7 +377,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (c *CPA) relay(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	c.mu.Lock()
-	c.requests = append(c.requests, Request{Path: r.URL.Path, Header: r.Header.Clone(), Body: body})
+	c.requests = append(c.requests, Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: body})
 	var forced *Reply
 	if len(c.replies) > 0 {
 		forced = &c.replies[0]
@@ -312,18 +390,29 @@ func (c *CPA) relay(w http.ResponseWriter, r *http.Request) {
 		u = Usage{Input: int64(float64(u.Input) * f), Output: int64(float64(u.Output) * f),
 			CacheRead: int64(float64(u.CacheRead) * f), CacheWrite: int64(float64(u.CacheWrite) * f)}
 	}
-	c.rollover(time.Now().UTC())
-	if forced == nil && r.URL.Path == "/v1/messages" {
+	now := time.Now().UTC()
+	c.rollover(now)
+	cooling := c.Credential.cooling(now)
+	if forced == nil && !cooling && r.URL.Path == "/v1/messages" {
 		c.account(u)
 	}
-	c.rateLimitHeaders(w.Header())
 	delay := c.Delay
+	if !cooling {
+		c.rateLimitHeaders(w.Header(), now)
+	}
 	c.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
 	}
 	if !c.auth(r, c.Key) {
 		writeJSON(w, 401, map[string]any{"error": map[string]any{"message": "invalid key"}})
+		return
+	}
+	if cooling && forced == nil {
+		// CPA refuses on its own when its only credential is out of
+		// rotation; no upstream headers come back.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"code": "auth_unavailable",
+			"message": "no auth available for provider claude"}})
 		return
 	}
 	if forced != nil {

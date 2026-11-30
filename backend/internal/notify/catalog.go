@@ -13,6 +13,7 @@ import (
 const (
 	AccountAuthError    = "account_auth_error"
 	AccountStale        = "account_stale"
+	AccountCredential   = "account_credential"
 	SubscriptionPending = "subscription_pending"
 	ReconcileMismatch   = "reconcile_mismatch"
 	StreamBacklogHigh   = "stream_backlog_high"
@@ -48,6 +49,7 @@ type Spec struct {
 var Catalog = []Spec{
 	{AccountAuthError, GroupAdmin, true, true},
 	{AccountStale, GroupAdmin, true, true},
+	{AccountCredential, GroupAdmin, true, true},
 	{SubscriptionPending, GroupAdmin, true, false},
 	{ReconcileMismatch, GroupAdmin, true, false},
 	{StreamBacklogHigh, GroupAdmin, true, false},
@@ -96,6 +98,7 @@ var texts = map[string]map[string]text{
 	"zh-CN": {
 		AccountAuthError:    {"账号异常：{name}", "原因：{cause}。账号已停止调度。{reason}"},
 		AccountStale:        {"账号数据过期：{name}", "额度数据已经 {age} 没有更新，账号暂不参与调度。"},
+		AccountCredential:   {"账号凭据异常：{name}", "{problem}。请到 CPA 处理后账号会自动恢复调度。"},
 		AccountFull:         {"账号额度用满：{name}", "{window} 窗口已用满，恢复前不再分配新请求。"},
 		SubscriptionPending: {"有新的待分配订阅", "{user} 购买了「{plan}」，等待分配账号。"},
 		ReconcileMismatch:   {"对账不一致", "余额不一致的用户 {users} 个，扣费差额 {diff}。"},
@@ -112,6 +115,7 @@ var texts = map[string]map[string]text{
 	"en": {
 		AccountAuthError:    {"Account error: {name}", "Cause: {cause}. The account is out of routing. {reason}"},
 		AccountStale:        {"Account data stale: {name}", "Quota data has not been updated for {age}; the account is out of routing."},
+		AccountCredential:   {"Account credential problem: {name}", "{problem}. Fix it in CPA and the account returns to routing by itself."},
 		AccountFull:         {"Account quota full: {name}", "The {window} window is used up; no new requests until it recovers."},
 		SubscriptionPending: {"New subscription to assign", "{user} bought \"{plan}\"; it is waiting for an account."},
 		ReconcileMismatch:   {"Reconcile mismatch", "{users} user balance(s) differ, charge difference {diff}."},
@@ -145,6 +149,9 @@ var phrases = map[string]map[string]string{
 		"unknown_reason": "",
 		"auth_401":       "凭证失效（401）",
 		"auth_other":     "其他",
+		"cred_sign_in":   "CPA 显示该账号掉登录，需要重新登录",
+		"cred_refresh":   "CPA 显示令牌刷新失败",
+		"cred_banned":    "CPA 显示该账号因违反条款被停用",
 		"appeal_ok":      "已通过",
 		"appeal_no":      "被拒绝",
 		"appeal_ok_body": "safeguard 次数已清零，所有 key 恢复转发。",
@@ -166,6 +173,9 @@ var phrases = map[string]map[string]string{
 		"unknown_reason": "",
 		"auth_401":       "credentials invalid (401)",
 		"auth_other":     "other",
+		"cred_sign_in":   "CPA reports the account lost its sign-in and needs to sign in again",
+		"cred_refresh":   "CPA reports the token refresh failed",
+		"cred_banned":    "CPA reports the account was disabled for a terms violation",
 		"appeal_ok":      "approved",
 		"appeal_no":      "rejected",
 		"appeal_ok_body": "Your safeguard count was reset; all keys relay again.",

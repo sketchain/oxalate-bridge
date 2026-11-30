@@ -7,7 +7,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { CheckCircle2, Diamond, Download, ShieldCheck } from "lucide-react";
 import { api, unwrap, type Schemas } from "@/api/client";
-import { accountsQuery, keys } from "@/api/queries";
+import { accountsQuery, keys, settingsQuery } from "@/api/queries";
 import { PageHeader } from "@/components/PageHeader";
 import { StatStrip } from "@/components/StatStrip";
 import { AccountCard } from "@/components/AccountCard";
@@ -16,7 +16,7 @@ import { EmptyState, ErrorBox } from "@/components/Feedback";
 import { ValidationResult } from "@/components/ValidationResult";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useApiMutation } from "@/lib/mutations";
@@ -142,28 +142,39 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const [checked, setChecked] = useState<Schemas["AccountTestResult"] | null>(null);
   const [checkError, setCheckError] = useState<unknown>(null);
+  const settings = useQuery(settingsQuery);
+  const tiers = settings.data?.quota_estimator.tiers ?? [];
   const schema = z.object({
     name: z.string().trim().min(1, t("validation.required")).max(100),
     base_url: z.string().trim().url(t("validation.url")),
     cpa_key: z.string().trim().min(1, t("validation.required")),
-    quota_token: z.string().trim().min(1, t("validation.required")),
+    management_key: z.string().trim(),
+    tier: z.string().min(1, t("validation.required")),
   });
   type Values = z.infer<typeof schema>;
-  const form = useForm<Values>({ resolver: zodResolver(schema), defaultValues: { name: "", base_url: "", cpa_key: "", quota_token: "" } });
+  const form = useForm<Values>({
+    resolver: zodResolver(schema),
+    defaultValues: { name: "", base_url: "", cpa_key: "", management_key: "", tier: "" },
+  });
   const errs = form.formState.errors;
   // Any edit of the connection invalidates the last check.
   const resetCheck = () => setChecked(null);
+  const body = (v: Values) => ({
+    base_url: v.base_url,
+    cpa_key: v.cpa_key,
+    ...(v.management_key ? { management_key: v.management_key } : {}),
+  });
 
   const validate = form.handleSubmit(async (v) => {
     setCheckError(null);
     try {
-      setChecked(await unwrap(api.POST("/admin/accounts/validate", { body: { base_url: v.base_url, cpa_key: v.cpa_key, quota_token: v.quota_token } })));
+      setChecked(await unwrap(api.POST("/admin/accounts/validate", { body: body(v) })));
     } catch (e) {
       setCheckError(e);
     }
   });
   const save = useApiMutation({
-    mutationFn: (v: Values) => unwrap(api.POST("/admin/accounts", { body: { ...v, enabled: true } })),
+    mutationFn: (v: Values) => unwrap(api.POST("/admin/accounts", { body: { ...body(v), name: v.name, tier: v.tier, enabled: true } })),
     success: t("accounts.imported"),
     onSuccess: (a) => {
       void qc.invalidateQueries({ queryKey: keys.accounts });
@@ -187,10 +198,20 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
             <Field label={t("accounts.cpaKey")} htmlFor="ia-key" error={errs.cpa_key?.message}>
               <Input id="ia-key" type="password" autoComplete="off" className="num" aria-invalid={!!errs.cpa_key} {...form.register("cpa_key", { onChange: resetCheck })} />
             </Field>
-            <Field label={t("accounts.quotaToken")} htmlFor="ia-token" error={errs.quota_token?.message}>
-              <Input id="ia-token" type="password" autoComplete="off" className="num" aria-invalid={!!errs.quota_token} {...form.register("quota_token", { onChange: resetCheck })} />
+            <Field label={t("accounts.tier")} htmlFor="ia-tier" error={errs.tier?.message}>
+              <NativeSelect id="ia-tier" aria-invalid={!!errs.tier} {...form.register("tier")}>
+                <option value="">—</option>
+                {tiers.map((tier) => (
+                  <option key={tier.id} value={tier.id}>
+                    {tier.name} · {formatUSD(tier.weekly_usd * 1e6)}
+                  </option>
+                ))}
+              </NativeSelect>
             </Field>
           </div>
+          <Field label={t("accounts.managementKey")} htmlFor="ia-mkey" hint={t("accounts.managementKeyHint")}>
+            <Input id="ia-mkey" type="password" autoComplete="off" className="num" {...form.register("management_key", { onChange: resetCheck })} />
+          </Field>
           {checkError ? <ErrorBox error={checkError} /> : null}
           {checked ? <ValidationResult r={checked} /> : null}
           <DialogFooter className="mt-0">

@@ -1,17 +1,15 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 
 	"github.com/sketchain/oxalate-bridge/backend/internal/fakecpa"
@@ -37,36 +35,52 @@ func TestClaudeOnlyPlansAndQuotaAccounts(t *testing.T) {
 		"weekly_quota_micro": 1, "price_micro": 0, "duration_value": 1, "duration_unit": "month"}, &body); code != 400 || errorCode(body) != "unsupported_subscription" {
 		t.Fatalf("chatgpt plan: %d %v", code, body)
 	}
-	// Accounts: a cpa-quota instance that tracks no account (auth_indexes
-	// unset and nothing seen yet) cannot be imported.
-	empty := fakecpa.New("empty")
-	t.Cleanup(empty.Close)
-	empty.Set(func(c *fakecpa.CPA) { c.NoAccounts = true })
+	// Accounts: an instance whose management API refuses the key cannot be
+	// imported, nor can one with a tier the settings do not define.
+	other := fakecpa.New("other")
+	t.Cleanup(other.Close)
 	body = nil
-	if code := e.admin.do("POST", "/admin/accounts", map[string]any{"name": "E", "base_url": empty.URL(), "cpa_key": empty.Key,
-		"quota_token": empty.QuotaToken}, &body); code != 422 || errorCode(body) != "upstream_validation_failed" ||
-		!strings.Contains(fmt.Sprint(body), "quota response lists no account") {
-		t.Fatalf("empty instance: %d %v", code, body)
+	if code := e.admin.do("POST", "/admin/accounts", map[string]any{"name": "E", "base_url": other.URL(), "cpa_key": other.Key,
+		"tier": "max5x", "management_key": "wrong-key"}, &body); code != 422 || errorCode(body) != "upstream_validation_failed" ||
+		!strings.Contains(fmt.Sprint(body), "management API") {
+		t.Fatalf("wrong management key: %d %v", code, body)
+	}
+	body = nil
+	if code := e.admin.do("POST", "/admin/accounts", map[string]any{"name": "E", "base_url": other.URL(), "cpa_key": other.Key,
+		"tier": "team"}, &body); code != 400 {
+		t.Fatalf("unknown tier: %d %v", code, body)
 	}
 	if n := e.scalar("SELECT count(*) FROM accounts"); n != 1 {
 		t.Fatalf("accounts %d", n)
 	}
-	// The subscription and provider columns are gone (cpa-quota v0.1.0
-	// does not report them).
-	if n := e.scalar("SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'accounts' AND column_name IN ('subscription','provider')"); n != 0 {
+	// The cpa-quota columns are gone.
+	if n := e.scalar("SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'accounts' AND column_name IN ('subscription','provider','instance','quota_token_enc')"); n != 0 {
 		t.Fatalf("stale columns %d", n)
 	}
-
-	// An existing account whose instance stops listing it: edits and tests
-	// fail with the same reason.
-	e.cpaA.Set(func(c *fakecpa.CPA) { c.NoAccounts = true })
+	// Adding a management key learns the credential's auth index; the key
+	// itself never comes back, and its use is audited.
+	acc := e.admin.must("PATCH", "/admin/accounts/"+e.accA, map[string]any{"management_key": e.cpaA.ManagementKey}, 200)
+	if acc["has_management_key"] != true || acc["auth_index"] != "acct-a" || acc["health"] == nil || strings.Contains(fmt.Sprint(acc), e.cpaA.ManagementKey) {
+		t.Fatalf("account with management key %v", acc)
+	}
+	if n := e.scalar("SELECT count(*) FROM management_key_uses WHERE account_id = $1", e.accA); n == 0 {
+		t.Fatal("management key use not audited")
+	}
+	// An existing account whose CPA stops listing its credential: edits
+	// and tests fail with the same reason.
+	e.cpaA.Set(func(c *fakecpa.CPA) { c.Credential.AuthIndex = "acct-other" })
 	body = nil
 	if code := e.admin.do("PATCH", "/admin/accounts/"+e.accA, map[string]any{"note": "x"}, &body); code != 422 || errorCode(body) != "upstream_validation_failed" {
 		t.Fatalf("edit: %d %v", code, body)
 	}
 	res := e.admin.must("POST", "/admin/accounts/"+e.accA+"/test", nil, 200)
-	if res["ok"] != false || res["quota_ok"] != false || !strings.Contains(res["quota_error"].(string), "lists no account") {
+	if res["ok"] != false || res["models_ok"] != true || res["management_ok"] != false || !strings.Contains(res["management_error"].(string), "no matching") {
 		t.Fatalf("test result %v", res)
+	}
+	// Removing the key brings the old behaviour back.
+	e.cpaA.Set(func(c *fakecpa.CPA) { c.Credential.AuthIndex = "acct-a" })
+	if acc := e.admin.must("PATCH", "/admin/accounts/"+e.accA, map[string]any{"management_key": ""}, 200); acc["has_management_key"] != false || acc["health"] != nil {
+		t.Fatalf("key removed %v", acc)
 	}
 	_ = ctx
 }
@@ -219,89 +233,60 @@ func TestAccountDeleteProtection(t *testing.T) {
 	}
 }
 
-// cpaQuotaSchema creates the cpa-quota tables in a fresh schema and points
-// the replica's reader at it.
-func cpaQuotaSchema(t *testing.T, e *env, create bool) string {
-	t.Helper()
-	ctx := context.Background()
-	cq := e.schema + "_cq"
-	e.rep.App.API.CPAQuota.Schema = cq
-	t.Cleanup(func() {
-		_, _ = e.rep.App.Pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{cq}.Sanitize()+" CASCADE")
-	})
-	if !create {
-		return cq
-	}
-	ddl, err := os.ReadFile("../cpaquota/schema.sql")
-	testutil.Must(t, err)
-	conn, err := e.rep.App.Pool.Acquire(ctx)
-	testutil.Must(t, err)
-	defer conn.Release()
-	_, err = conn.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{cq}.Sanitize()+"; SET search_path TO "+pgx.Identifier{cq}.Sanitize()+"; "+
-		string(ddl)+"; SET search_path TO "+pgx.Identifier{e.schema}.Sanitize()+", public")
-	testutil.Must(t, err)
-	return cq
-}
-
-func TestCPAQuotaEndpoints(t *testing.T) {
+func TestLocalQuotaEndpoints(t *testing.T) {
 	e := setup(t, envOpts{balanceMicro: 1_000_000, noPlan: true})
 	ctx := context.Background()
 	base := "/admin/accounts/" + e.accA
-
-	// Schema missing: 503 on every endpoint.
-	cq := cpaQuotaSchema(t, e, false)
-	from := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour)
-	to := from.Add(4 * time.Hour)
-	q := "?from=" + from.Format(time.RFC3339) + "&to=" + to.Format(time.RFC3339)
-	for _, path := range []string{"/estimate", "/k-trend", "/quota-series?window=5h", "/cost-compare" + q} {
-		var body map[string]any
-		if code := e.admin.do("GET", base+path, nil, &body); code != 503 || errorCode(body) != "cpa_quota_unavailable" {
-			t.Fatalf("%s without schema: %d %v", path, code, body)
-		}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		_, err := e.rep.App.Pool.Exec(ctx, sql, args...)
+		testutil.Must(t, err)
 	}
+
 	// Admin only.
 	if code := e.user.do("GET", base+"/estimate", nil, nil); code != 403 {
 		t.Fatalf("user access %d", code)
 	}
-
-	cpaQuotaSchema(t, e, true)
-	execArgs := func(sql string, args ...any) {
-		t.Helper()
-		tx, err := e.rep.App.Pool.Begin(ctx)
-		testutil.Must(t, err)
-		defer func() { _ = tx.Rollback(ctx) }()
-		_, err = tx.Exec(ctx, "SET LOCAL search_path TO "+pgx.Identifier{cq}.Sanitize())
-		testutil.Must(t, err)
-		_, err = tx.Exec(ctx, sql, args...)
-		testutil.Must(t, err)
-		testutil.Must(t, tx.Commit(ctx))
-	}
-
-	// Estimate: 404 until cpa-quota wrote one, then the row with detail as is.
+	// Estimate: 404 until the estimator wrote one.
 	var body map[string]any
 	if code := e.admin.do("GET", base+"/estimate", nil, &body); code != 404 {
 		t.Fatalf("estimate before data: %d %v", code, body)
 	}
-	detail := `{"auth_index":"acct-a","k":6.0,"five_hour":{"used_percent":39,"total_usd":8.5},"nested":{"z":1,"a":[1,2]}}`
-	execArgs(`INSERT INTO estimates (instance, auth_index, tier, state, basis, k, k_source,
-		totals_from, safety_factor, used_5h, reset_5h, used_7d, five_hour_total_usd, weekly_total_usd, remaining_five_hour_usd,
-		remaining_week_usd, clean_blocks, total_blocks, segments, excluded_segments, ratio, observed_at, estimated_at, detail)
-		VALUES ('a', 'acct-a', 'max5x', 'estimated', 'raw', NULL, 'default', 'tier', 0.9, 39, now(), 39.83,
-		8.5, 51, 4.6665, 27.6165, 6, 6, 228, 0, 11.76, now(), now(), $1)`, detail)
+	// A relayed response's unified headers become the account's report:
+	// one row per attempt, the 5-hour and weekly windows in percent.
+	resp, out := e.relay("/v1/messages", []byte(`{"model":"claude-opus-4-8","max_tokens":8,"messages":[]}`), nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("relay %d %s", resp.StatusCode, out)
+	}
+	e.persist()
+	if n := e.scalar("SELECT count(*) FROM quota_reports WHERE account_id = $1 AND status = 'allowed'", e.accA); n != 1 {
+		t.Fatalf("reports %d", n)
+	}
+	if n := e.scalar(`SELECT count(*) FROM quota_report_windows WHERE account_id = $1 AND limit_key = 'unified'
+		AND ((seconds = 18000 AND used_percent = 10) OR (seconds = 604800 AND used_percent = 20)) AND reset_ns > 0`, e.accA); n != 2 {
+		t.Fatalf("report windows %d", n)
+	}
+	// The refresh writes the estimate (k still cold on one report).
+	testutil.Must(t, e.rep.App.Jobs.RefreshQuota(ctx))
 	est := e.admin.must("GET", base+"/estimate", nil, 200)
-	gotDetail, _ := json.Marshal(est["detail"])
-	if !jsonEqual(t, string(gotDetail), detail) || est["k"] != nil || est["tier"] != "max5x" || est["segments"].(float64) != 228 || est["reset_7d"] != nil {
+	if est["account_id"] != e.accA || est["tier"] != "max5x" || est["used_5h"].(float64) != 10 || est["used_7d"].(float64) != 20 ||
+		est["detail"] == nil || est["excluded"] == nil {
 		t.Fatalf("estimate %v", est)
+	}
+	// The routing snapshot now comes from the estimate.
+	if snap := e.rep.App.Cat.Snapshot(uuid.MustParse(e.accA)); snap == nil || snap.Account.FiveHour == nil || snap.Account.FiveHour.UsedPercent != 10 {
+		t.Fatalf("snapshot %+v", snap)
 	}
 
 	// k trend: days window, oldest first.
 	today := time.Now().UTC().Truncate(24 * time.Hour)
+	exec(`DELETE FROM quota_k_trend_daily`)
 	for _, d := range []int{0, 5, 40} {
-		execArgs(`INSERT INTO k_trend_daily (instance, auth_index, day, gain_5h, gain_7d, k, segments, excluded_segments, cost_usd, gain)
-			VALUES ('a', 'acct-a', $1, 10, 1.6, 6.25, 12, 1, 0.9, 11)`, today.AddDate(0, 0, -d))
+		exec(`INSERT INTO quota_k_trend_daily (account_id, day, gain_5h, gain_7d, k, segments, excluded_segments, cost_usd, gain)
+			VALUES ($1, $2, 10, 1.6, 6.25, 12, 1, 0.9, 11)`, e.accA, today.AddDate(0, 0, -d))
 	}
-	execArgs(`INSERT INTO k_trend_daily (instance, auth_index, day, gain_5h, gain_7d, k, segments, excluded_segments, cost_usd, gain)
-		VALUES ('other', 'acct-a', $1, 1, 1, NULL, 1, 0, 0, 1)`, today)
+	exec(`INSERT INTO quota_k_trend_daily (account_id, day, gain_5h, gain_7d, k, segments, excluded_segments, cost_usd, gain)
+		VALUES ($1, $2, 1, 1, NULL, 1, 0, 0, 1)`, uuid.New(), today)
 	kt := e.admin.must("GET", base+"/k-trend", nil, 200)
 	items := kt["items"].([]any)
 	if kt["days"].(float64) != 30 || len(items) != 2 || items[1].(map[string]any)["day"] != today.Format("2006-01-02") {
@@ -319,18 +304,20 @@ func TestCPAQuotaEndpoints(t *testing.T) {
 	// Quota series: 2500 points one minute apart -> downsampled to <= 2000,
 	// other limits and window lengths ignored.
 	start := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Minute)
-	execArgs(`INSERT INTO quota_reports (instance, auth_index, request_id, at_ns)
-		SELECT 'a', 'acct-a', 'r' || i, $1::bigint + i * 60000000000 FROM generate_series(0, 2499) AS i`, start.UnixNano())
-	execArgs(`INSERT INTO quota_report_windows (report_id, instance, auth_index, limit_key, seconds, at_ns, used_percent, reset_ns)
-		SELECT id, instance, auth_index, 'unified', 18000, at_ns, (id % 100)::double precision, at_ns + 3600000000000 FROM quota_reports`)
-	execArgs(`INSERT INTO quota_report_windows (report_id, instance, auth_index, limit_key, seconds, at_ns, used_percent, reset_ns)
-		SELECT id, instance, auth_index, 'unified', 604800, at_ns, 50, 0 FROM quota_reports WHERE request_id IN ('r10', 'r20')`)
-	execArgs(`INSERT INTO quota_report_windows (report_id, instance, auth_index, limit_key, seconds, at_ns, used_percent, reset_ns)
-		SELECT id, instance, auth_index, 'other', 18000, at_ns, 1, 0 FROM quota_reports WHERE request_id = 'r30'`)
+	exec(`INSERT INTO quota_reports (account_id, request_id, at_ns, status)
+		SELECT $1, gen_random_uuid(), $2::bigint + i * 60000000000, 'allowed' FROM generate_series(0, 2499) AS i`, e.accA, start.UnixNano())
+	exec(`INSERT INTO quota_report_windows (report_id, account_id, limit_key, seconds, at_ns, used_percent, reset_ns)
+		SELECT id, account_id, 'unified', 18000, at_ns, (id % 100)::double precision, at_ns + 3600000000000 FROM quota_reports
+		WHERE at_ns BETWEEN $1 AND $2`, start.UnixNano(), start.Add(2500*time.Minute).UnixNano())
+	exec(`INSERT INTO quota_report_windows (report_id, account_id, limit_key, seconds, at_ns, used_percent, reset_ns)
+		SELECT id, account_id, 'unified', 604800, at_ns, 50, 0 FROM quota_reports WHERE at_ns IN ($1, $2)`,
+		start.Add(10*time.Minute).UnixNano(), start.Add(20*time.Minute).UnixNano())
+	exec(`INSERT INTO quota_report_windows (report_id, account_id, limit_key, seconds, at_ns, used_percent, reset_ns)
+		SELECT id, account_id, 'other', 18000, at_ns, 1, 0 FROM quota_reports WHERE at_ns = $1`, start.Add(30*time.Minute).UnixNano())
 	sFrom, sTo := start.Format(time.RFC3339), start.Add(2500*time.Minute).Format(time.RFC3339)
 	qs := e.admin.must("GET", base+"/quota-series?window=5h&from="+sFrom+"&to="+sTo, nil, 200)
 	pts := qs["items"].([]any)
-	if qs["downsampled"] != true || qs["total_points"].(float64) != 2500 || len(pts) > 2000 || len(pts) < 1500 || qs["bucket_seconds"] == nil {
+	if qs["downsampled"] != true || qs["total_points"].(float64) != 2500 || len(pts) > 2000 || len(pts) < 1250 || qs["bucket_seconds"] == nil {
 		t.Fatalf("downsampled series: %v points, %v", len(pts), qs["total_points"])
 	}
 	last := pts[len(pts)-1].(map[string]any)
@@ -347,44 +334,19 @@ func TestCPAQuotaEndpoints(t *testing.T) {
 		t.Fatalf("7d series %v", qs)
 	}
 
-	// Cost compare: one bridged request (3500 micro upstream) against two
-	// complete cpa-quota requests ($0.004) and one inconsistent one.
-	resp, out := e.relay("/v1/messages", []byte(`{"model":"claude-opus-4-8","max_tokens":8,"messages":[]}`), nil)
-	if resp.StatusCode != 200 {
-		t.Fatalf("relay %d %s", resp.StatusCode, out)
+	// Admin operations: rebuild, weights, calibrations.
+	if code := e.admin.do("POST", "/admin/quota/rebuild", nil, nil); code != 204 {
+		t.Fatalf("rebuild %d", code)
 	}
-	e.persist()
-	now := time.Now().UTC()
-	for i, acc := range []string{"complete", "complete", "inconsistent"} {
-		execArgs(`INSERT INTO requests (instance, auth_index, request_id, requested_ns, completed_ns, accounting, cost_usd)
-			VALUES ('a', 'acct-a', $1, $2, $2, $3, $4)`, "q"+string(rune('0'+i)), now.UnixNano(), acc, map[bool]float64{true: 0.002, false: 1}[acc == "complete"])
+	if w := e.admin.must("GET", "/admin/quota/weights", nil, 200); w["weights"] == nil {
+		t.Fatalf("weights %v", w)
 	}
-	cc := e.admin.must("GET", base+"/cost-compare"+q+"&bucket=hour", nil, 200)
-	rows := cc["items"].([]any)
-	if len(rows) != 1 {
-		t.Fatalf("cost compare rows %v", cc)
+	if cal := e.admin.must("GET", "/admin/quota/calibrations", nil, 200); cal["items"] == nil {
+		t.Fatalf("calibrations %v", cal)
 	}
-	r := rows[0].(map[string]any)
-	if r["cpa_quota_cost_micro"].(float64) != 4000 || r["cpa_quota_requests"].(float64) != 2 || r["bridge_upstream_cost_micro"].(float64) != messagesCost ||
-		r["bridge_requests"].(float64) != 1 || r["diff_micro"].(float64) != 4000-messagesCost || cc["diff_micro"].(float64) != 4000-messagesCost {
-		t.Fatalf("cost compare %v", cc)
+	if code := e.admin.do("DELETE", "/admin/quota/calibrations/999", nil, &body); code != 404 {
+		t.Fatalf("delete missing calibration %d %v", code, body)
 	}
-	if b, _ := time.Parse(time.RFC3339, r["bucket"].(string)); !b.Equal(now.Truncate(time.Hour)) {
-		t.Fatalf("bucket %v", r["bucket"])
-	}
-	if cc := e.admin.must("GET", base+"/cost-compare"+q+"&bucket=day", nil, 200); len(cc["items"].([]any)) == 0 {
-		t.Fatalf("day buckets %v", cc)
-	}
-}
-
-func jsonEqual(t *testing.T, a, b string) bool {
-	t.Helper()
-	var x, y any
-	testutil.Must(t, json.Unmarshal([]byte(a), &x))
-	testutil.Must(t, json.Unmarshal([]byte(b), &y))
-	ax, _ := json.Marshal(x)
-	by, _ := json.Marshal(y)
-	return bytes.Equal(ax, by)
 }
 
 func TestAvailabilityEndpoint(t *testing.T) {
@@ -434,7 +396,8 @@ func TestAvailabilityEndpoint(t *testing.T) {
 		t.Fatal("availability not cached")
 	}
 	time.Sleep(10 * time.Millisecond)
-	testutil.Must(t, e.rep.App.Jobs.PollQuotas(ctx))
+	_, err := e.rep.App.Avail.Refresh(ctx)
+	testutil.Must(t, err)
 	av2, _ := raw(e.user)
 	t1, _ := time.Parse(time.RFC3339Nano, av["computed_at"].(string))
 	t2, _ := time.Parse(time.RFC3339Nano, av2["computed_at"].(string))

@@ -2,8 +2,8 @@
 INSERT INTO request_logs (request_id, created_at, user_id, key_id, account_id, tier, subscription_id, endpoint, model_raw, model, stream,
                           status_code, error_type, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
                           upstream_cost_micro, billed_micro, tier_multiplier, model_multiplier, unpriced, usage_missing, latency_ms,
-                          first_byte_ms, retries, session_hash, client_ip, user_agent)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+                          first_byte_ms, retries, session_hash, client_ip, user_agent, accounting)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
 ON CONFLICT (created_at, request_id) DO NOTHING
 RETURNING request_id;
 
