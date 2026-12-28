@@ -975,7 +975,17 @@
     "calStarted": "校准已开始",
     "calStop": "结束",
     "weights": "模型倍率估算",
-    "weightsNone": "还没有估算"
+    "weightsNone": "还没有估算",
+    "tokenMult": "Token 计费倍率（相对模型基础输入单价）",
+    "tokenMultHint": "默认：输入×1 + 缓存读×0.05 + 5m缓存写×1.25 + 1h缓存写×2 + 输出×5，最终再乘以档位倍率与模型倍率。",
+    "resetDefaults": "恢复默认",
+    "tokenMultFields": {
+      "input": "输入倍率",
+      "cache_read": "缓存读倍率",
+      "cache_write_5m": "5m 缓存写倍率",
+      "cache_write_1h": "1h 缓存写倍率",
+      "output": "输出倍率"
+    }
   },
   "reason": {
     "disabled": "管理员已停用",
@@ -1175,7 +1185,10 @@
     "unpriced": "未定价",
     "empty": "没有匹配的模型",
     "emptyHint": "换个关键词试试，或者等账号的模型列表刷新。",
-    "formula": "单价 = toll 倍率换算出的上游单价 × 档位倍率 × 模型倍率。未定价的模型不按 token 计费。"
+    "formula": "单价 = toll 倍率换算出的上游单价 × 档位倍率 × 模型倍率。未定价的模型不按 token 计费。",
+    "cacheWrite5m": "5m 缓存写",
+    "cacheWrite1h": "1h 缓存写",
+    "formulaWeighted": "单价 = 模型基础输入单价 × Token 倍率（输入×{{input}} + 缓存读×{{cache_read}} + 5m缓存写×{{cache_write_5m}} + 1h缓存写×{{cache_write_1h}} + 输出×{{output}}）× 档位倍率 × 模型倍率。未定价的模型不按 token 计费。"
   },
   "query": {
     "title": "凭 Key 查询用量",

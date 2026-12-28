@@ -975,7 +975,17 @@
     "calStarted": "Calibration started",
     "calStop": "Stop",
     "weights": "Model multiplier estimate",
-    "weightsNone": "No estimate yet"
+    "weightsNone": "No estimate yet",
+    "tokenMult": "Token billing multipliers (relative to base input rate)",
+    "tokenMultHint": "Default: input×1 + cache read×0.05 + 5m cache write×1.25 + 1h cache write×2 + output×5, then multiplied by tier and model multipliers.",
+    "resetDefaults": "Reset defaults",
+    "tokenMultFields": {
+      "input": "Input ×",
+      "cache_read": "Cache read ×",
+      "cache_write_5m": "5m cache write ×",
+      "cache_write_1h": "1h cache write ×",
+      "output": "Output ×"
+    }
   },
   "reason": {
     "disabled": "Disabled by an admin",
@@ -1175,7 +1185,10 @@
     "unpriced": "Unpriced",
     "empty": "No matching models",
     "emptyHint": "Try another search, or wait for the account model lists to refresh.",
-    "formula": "Price = upstream price from the toll ratios × tier multiplier × model multiplier. Unpriced models are not billed by tokens."
+    "formula": "Price = upstream price from the toll ratios × tier multiplier × model multiplier. Unpriced models are not billed by tokens.",
+    "cacheWrite5m": "5m cache write",
+    "cacheWrite1h": "1h cache write",
+    "formulaWeighted": "Price = base input rate × token multiplier (input×{{input}} + cache read×{{cache_read}} + 5m cache write×{{cache_write_5m}} + 1h cache write×{{cache_write_1h}} + output×{{output}}) × tier multiplier × model multiplier. Unpriced models are not billed by tokens."
   },
   "query": {
     "title": "Check key usage",

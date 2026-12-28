@@ -26,6 +26,7 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/health"
 	"github.com/sketchain/oxalate-bridge/backend/internal/keymeter"
 	"github.com/sketchain/oxalate-bridge/backend/internal/metrics"
+	"github.com/sketchain/oxalate-bridge/backend/internal/pricing"
 	"github.com/sketchain/oxalate-bridge/backend/internal/quota/quotaheaders"
 	"github.com/sketchain/oxalate-bridge/backend/internal/relaymsg"
 	"github.com/sketchain/oxalate-bridge/backend/internal/router"
@@ -616,7 +617,7 @@ func (c *call) hold(ctx context.Context, tier string, w rstate.Wallet, tierMult,
 	if c.ri.hasMax && c.ri.maxTokens > 0 && c.ri.maxTokens < maxTok {
 		maxTok = c.ri.maxTokens
 	}
-	est := billing.Apply(billing.Estimate(c.p.Prices.Table(), c.ri.model, len(c.body), maxTok), tierMult, modelMult)
+	est := billing.Apply(billing.EstimateWithWeights(c.p.Prices.Table(), c.ri.model, len(c.body), maxTok, tokenWeights(c.set.TokenMultipliers)), tierMult, modelMult)
 	if est > c.set.HoldCapMicro {
 		est = c.set.HoldCapMicro
 	}
@@ -1202,18 +1203,22 @@ func (c *call) settle(adm *admission, account *router.Account, status int, errTy
 	b := u.Breakdown()
 	rec.InputTokens, rec.CacheReadTokens, rec.CacheWriteTokens, rec.OutputTokens, rec.ReasoningTokens =
 		b.Uncached, b.CacheRead, b.CacheWrite, b.Output, b.Reasoning
+	w := tokenWeights(c.set.TokenMultipliers)
+	var billedBase int64
 	switch {
 	case c.ep.count:
 		// count_tokens is logged, never billed.
 	case u.Seen:
 		rec.UpstreamCost, rec.Unpriced = billing.Cost(table, u.Model, c.ri.model, b)
+		billedBase, _ = billing.CostWithWeights(table, u.Model, c.ri.model, b, w, c.ri.oneHour)
 		rec.Accounting = b.Quality
 	case status == http.StatusOK:
 		rec.UsageMissing = true
 		rec.UpstreamCost, rec.Unpriced = billing.EstimateInput(table, c.ri.model, len(c.body))
+		billedBase, _ = billing.EstimateInputWithWeights(table, c.ri.model, len(c.body), w)
 	}
 	if !c.ep.count {
-		rec.Billed = billing.Apply(rec.UpstreamCost, adm.tierMult, adm.modelMult)
+		rec.Billed = billing.Apply(billedBase, adm.tierMult, adm.modelMult)
 		rec.Wallet = string(adm.wallet)
 	}
 	c.mu.Lock()
@@ -1301,4 +1306,14 @@ func writeErrorWith(w http.ResponseWriter, status int, typ, msg string, extra ma
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func tokenWeights(tm settings.TokenMultipliers) pricing.TokenWeights {
+	return pricing.TokenWeights{
+		Input:        tm.Input,
+		CacheRead:    tm.CacheRead,
+		CacheWrite5m: tm.CacheWrite5m,
+		CacheWrite1h: tm.CacheWrite1h,
+		Output:       tm.Output,
+	}
 }

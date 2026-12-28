@@ -46,6 +46,7 @@ function useSave() {
     onSuccess: (s) => {
       qc.setQueryData(keys.settings, s);
       void qc.invalidateQueries({ queryKey: keys.availability });
+      void qc.invalidateQueries({ queryKey: keys.pricing });
     },
   });
 }
@@ -141,6 +142,16 @@ function NumberGroup({ n, title, settings, specs, note }: { n: number; title: st
   );
 }
 
+const DEFAULT_TOKEN_MULTIPLIERS = {
+  input: "1",
+  cache_read: "0.05",
+  cache_write_5m: "1.25",
+  cache_write_1h: "2",
+  output: "5",
+} as const;
+
+const TOKEN_MULT_KEYS = ["input", "cache_read", "cache_write_5m", "cache_write_1h", "output"] as const;
+
 function Multipliers({ settings }: { settings: Settings }) {
   const { t } = useTranslation();
   const save = useSave();
@@ -151,6 +162,11 @@ function Multipliers({ settings }: { settings: Settings }) {
       plan: mult,
       standard: mult,
       force: mult,
+      token_input: mult,
+      token_cache_read: mult,
+      token_cache_write_5m: mult,
+      token_cache_write_1h: mult,
+      token_output: mult,
       models: z.array(z.object({ model: z.string().trim().min(1, t("validation.required")), value: mult })),
     })
     .superRefine((v, ctx) => {
@@ -166,6 +182,11 @@ function Multipliers({ settings }: { settings: Settings }) {
       plan: String(settings.tier_multipliers.plan),
       standard: String(settings.tier_multipliers.standard),
       force: String(settings.tier_multipliers.force),
+      token_input: String(settings.token_multipliers.input),
+      token_cache_read: String(settings.token_multipliers.cache_read),
+      token_cache_write_5m: String(settings.token_multipliers.cache_write_5m),
+      token_cache_write_1h: String(settings.token_multipliers.cache_write_1h),
+      token_output: String(settings.token_multipliers.output),
       models: Object.entries(settings.model_multipliers)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([model, value]) => ({ model, value: String(value) })),
@@ -175,6 +196,11 @@ function Multipliers({ settings }: { settings: Settings }) {
   const form = useForm<Values>({ resolver: zodResolver(schema), values: initial });
   const rows = useFieldArray({ control: form.control, name: "models" });
   const errs = form.formState.errors;
+  const resetTokenMults = () => {
+    for (const k of TOKEN_MULT_KEYS) {
+      form.setValue(`token_${k}`, DEFAULT_TOKEN_MULTIPLIERS[k], { shouldDirty: true, shouldValidate: true });
+    }
+  };
   return (
     <Section n={1} title={t("adminSettings.multipliers")}>
       <form
@@ -183,6 +209,13 @@ function Multipliers({ settings }: { settings: Settings }) {
         onSubmit={form.handleSubmit((v) =>
           save.mutate({
             tier_multipliers: { plan: Number(v.plan), standard: Number(v.standard), force: Number(v.force) },
+            token_multipliers: {
+              input: Number(v.token_input),
+              cache_read: Number(v.token_cache_read),
+              cache_write_5m: Number(v.token_cache_write_5m),
+              cache_write_1h: Number(v.token_cache_write_1h),
+              output: Number(v.token_output),
+            },
             model_multipliers: Object.fromEntries(v.models.map((m) => [m.model.trim(), Number(m.value)])),
           }),
         )}
@@ -193,6 +226,26 @@ function Multipliers({ settings }: { settings: Settings }) {
               <Input id={`mult-${k}`} inputMode="decimal" className="num" aria-invalid={!!errs[k]} {...form.register(k)} />
             </Field>
           ))}
+        </div>
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="label-mono">{t("adminSettings.tokenMult")}</h3>
+            <Button type="button" size="sm" variant="ghost" onClick={resetTokenMults}>
+              <RotateCcw aria-hidden />
+              {t("adminSettings.resetDefaults")}
+            </Button>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-5">
+            {TOKEN_MULT_KEYS.map((k) => {
+              const fieldName = `token_${k}` as const;
+              return (
+                <Field key={k} label={t(`adminSettings.tokenMultFields.${k}`)} htmlFor={`mult-token-${k}`} error={errs[fieldName]?.message}>
+                  <Input id={`mult-token-${k}`} inputMode="decimal" className="num" aria-invalid={!!errs[fieldName]} {...form.register(fieldName)} />
+                </Field>
+              );
+            })}
+          </div>
+          <p className="text-[12px] text-muted">{t("adminSettings.tokenMultHint")}</p>
         </div>
         <div>
           <h3 className="label-mono mb-2" id="model-mult-label">

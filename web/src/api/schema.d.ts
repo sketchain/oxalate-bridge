@@ -3007,6 +3007,19 @@ export interface components {
             /** Format: double */
             force: number;
         };
+        /** @description Per-token-type billing multipliers relative to a model's base input price (default input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5). */
+        TokenMultipliers: {
+            /** Format: double */
+            input: number;
+            /** Format: double */
+            cache_read: number;
+            /** Format: double */
+            cache_write_5m: number;
+            /** Format: double */
+            cache_write_1h: number;
+            /** Format: double */
+            output: number;
+        };
         Settings: {
             default_user_concurrency: number;
             /** Format: double */
@@ -3018,6 +3031,7 @@ export interface components {
             sticky_ttl_seconds: number;
             sticky_ttl_1h_seconds: number;
             tier_multipliers: components["schemas"]["TierMultipliers"];
+            token_multipliers: components["schemas"]["TokenMultipliers"];
             /** @description Normalized model name -> multiplier (default 1). */
             model_multipliers: {
                 [key: string]: number;
@@ -3106,6 +3120,7 @@ export interface components {
             sticky_ttl_seconds?: number;
             sticky_ttl_1h_seconds?: number;
             tier_multipliers?: components["schemas"]["TierMultipliers"];
+            token_multipliers?: components["schemas"]["TokenMultipliers"];
             model_multipliers?: {
                 [key: string]: number;
             };
@@ -3917,6 +3932,8 @@ export interface components {
             cache_read: number;
             /** Format: int64 */
             cache_write: number;
+            /** Format: int64 */
+            cache_write_1h: number;
         };
         ModelPricing: {
             model: string;
@@ -3930,7 +3947,8 @@ export interface components {
         };
         Pricing: {
             tier_multipliers: components["schemas"]["TierMultipliers"];
-            /** @description Union of the models of enabled accounts. Price = toll rate (model_ratio × 2 USD, × completion / cache / create_cache ratio) × tier multiplier × model multiplier. */
+            token_multipliers: components["schemas"]["TokenMultipliers"];
+            /** @description Union of the models of enabled accounts. Price = base input rate (model_ratio × 2 USD) × token multiplier × tier multiplier × model multiplier. */
             items: components["schemas"]["ModelPricing"][];
         };
     };

@@ -136,7 +136,7 @@ func TestAdminOverview(t *testing.T) {
 	e.admin.must("POST", "/admin/reconcile", nil, 200)
 	ov = rawGet(t, e.admin, "/admin/overview")
 	if gjson.Get(ov, "today.requests").Int() != 2 || gjson.Get(ov, "today.billed_micro").Int() != 2*messagesCost ||
-		gjson.Get(ov, "today.upstream_cost_micro").Int() != 2*messagesCost {
+		gjson.Get(ov, "today.upstream_cost_micro").Int() != 2*messagesUpstreamCost {
 		t.Fatalf("today %s", gjson.Get(ov, "today").Raw)
 	}
 	tiers := gjson.Get(ov, "today.by_tier").Array()

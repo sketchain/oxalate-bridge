@@ -17,9 +17,12 @@ import (
 	"github.com/sketchain/oxalate-bridge/backend/internal/testutil"
 )
 
-// Cost of the fake's default usage (100 in, 50 out, 1000 cache read, 200
-// cache write) on claude-opus-4-8 ($5 / $25 / $0.5 / $6.25 per M).
-const messagesCost = 3500
+// Default billed cost of the fake's default usage (100 in, 50 out, 1000 cache
+// read, 200 5m cache write) on claude-opus-4-8 ($5/M base × [1, 0.05, 1.25, 2, 5]).
+const messagesCost = 3250
+
+// Upstream ratio-table cost of the same usage ($5 / $25 / $0.5 / $6.25 per M).
+const messagesUpstreamCost = 3500
 
 func TestPassthroughHeadersAndLedger(t *testing.T) {
 	e := setup(t, envOpts{balanceMicro: 1_000_000, noPlan: true})

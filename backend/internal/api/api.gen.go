@@ -2338,9 +2338,12 @@ type PriceStatusOrigin string
 
 // Pricing defines model for Pricing.
 type Pricing struct {
-	// Items Union of the models of enabled accounts. Price = toll rate (model_ratio × 2 USD, × completion / cache / create_cache ratio) × tier multiplier × model multiplier.
+	// Items Union of the models of enabled accounts. Price = base input rate (model_ratio × 2 USD) × token multiplier × tier multiplier × model multiplier.
 	Items           []ModelPricing  `json:"items"`
 	TierMultipliers TierMultipliers `json:"tier_multipliers"`
+
+	// TokenMultipliers Per-token-type billing multipliers relative to a model's base input price (default input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5).
+	TokenMultipliers TokenMultipliers `json:"token_multipliers"`
 }
 
 // PublicKeyUsage defines model for PublicKeyUsage.
@@ -2832,9 +2835,12 @@ type Settings struct {
 	StickyTtlSeconds   int `json:"sticky_ttl_seconds"`
 
 	// StreamBacklogThreshold Settlement stream backlog (entries) that, held for 5 minutes, sends stream_backlog_high (default 1000).
-	StreamBacklogThreshold     int             `json:"stream_backlog_threshold"`
-	TierMultipliers            TierMultipliers `json:"tier_multipliers"`
-	UpstreamIdleTimeoutSeconds int             `json:"upstream_idle_timeout_seconds"`
+	StreamBacklogThreshold int             `json:"stream_backlog_threshold"`
+	TierMultipliers        TierMultipliers `json:"tier_multipliers"`
+
+	// TokenMultipliers Per-token-type billing multipliers relative to a model's base input price (default input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5).
+	TokenMultipliers           TokenMultipliers `json:"token_multipliers"`
+	UpstreamIdleTimeoutSeconds int              `json:"upstream_idle_timeout_seconds"`
 
 	// VapidSubject Web Push contact (mailto: or https:); empty = BRIDGE_VAPID_SUBJECT or a placeholder.
 	VapidSubject string `json:"vapid_subject"`
@@ -2894,10 +2900,13 @@ type SettingsPatch struct {
 	StickyTtlSeconds           *int                           `json:"sticky_ttl_seconds,omitempty"`
 	StreamBacklogThreshold     *int                           `json:"stream_backlog_threshold,omitempty"`
 	TierMultipliers            *TierMultipliers               `json:"tier_multipliers,omitempty"`
-	UpstreamIdleTimeoutSeconds *int                           `json:"upstream_idle_timeout_seconds,omitempty"`
-	VapidSubject               *string                        `json:"vapid_subject,omitempty"`
-	Watermark5hPercent         *float64                       `json:"watermark_5h_percent,omitempty"`
-	WatermarkPenalty           *float64                       `json:"watermark_penalty,omitempty"`
+
+	// TokenMultipliers Per-token-type billing multipliers relative to a model's base input price (default input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5).
+	TokenMultipliers           *TokenMultipliers `json:"token_multipliers,omitempty"`
+	UpstreamIdleTimeoutSeconds *int              `json:"upstream_idle_timeout_seconds,omitempty"`
+	VapidSubject               *string           `json:"vapid_subject,omitempty"`
+	Watermark5hPercent         *float64          `json:"watermark_5h_percent,omitempty"`
+	WatermarkPenalty           *float64          `json:"watermark_penalty,omitempty"`
 }
 
 // SettingsPatchRelayErrorLocale defines model for SettingsPatch.RelayErrorLocale.
@@ -2971,12 +2980,22 @@ type TierMultipliers struct {
 	Standard float64 `json:"standard"`
 }
 
+// TokenMultipliers Per-token-type billing multipliers relative to a model's base input price (default input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5).
+type TokenMultipliers struct {
+	CacheRead    float64 `json:"cache_read"`
+	CacheWrite1h float64 `json:"cache_write_1h"`
+	CacheWrite5m float64 `json:"cache_write_5m"`
+	Input        float64 `json:"input"`
+	Output       float64 `json:"output"`
+}
+
 // TokenPrices Micro-USD per 1,000,000 tokens.
 type TokenPrices struct {
-	CacheRead  int64 `json:"cache_read"`
-	CacheWrite int64 `json:"cache_write"`
-	Input      int64 `json:"input"`
-	Output     int64 `json:"output"`
+	CacheRead    int64 `json:"cache_read"`
+	CacheWrite   int64 `json:"cache_write"`
+	CacheWrite1h int64 `json:"cache_write_1h"`
+	Input        int64 `json:"input"`
+	Output       int64 `json:"output"`
 }
 
 // UsageBucket defines model for UsageBucket.

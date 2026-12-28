@@ -48,7 +48,8 @@ export function PricingView({ code }: { code: string }) {
     col.display({ id: "in", header: t("pricing.input"), cell: (c) => <span className="num">{perM(prices(c.row.original)?.input)}</span> }),
     col.display({ id: "out", header: t("pricing.output"), cell: (c) => <span className="num">{perM(prices(c.row.original)?.output)}</span> }),
     col.display({ id: "cr", header: t("pricing.cacheRead"), cell: (c) => <span className="num">{perM(prices(c.row.original)?.cache_read)}</span> }),
-    col.display({ id: "cw", header: t("pricing.cacheWrite"), cell: (c) => <span className="num">{perM(prices(c.row.original)?.cache_write)}</span> }),
+    col.display({ id: "cw", header: t("pricing.cacheWrite5m"), cell: (c) => <span className="num">{perM(prices(c.row.original)?.cache_write)}</span> }),
+    col.display({ id: "cw1h", header: t("pricing.cacheWrite1h"), cell: (c) => <span className="num">{perM(prices(c.row.original)?.cache_write_1h)}</span> }),
     col.accessor("model_multiplier", { header: t("pricing.modelMult"), cell: (c) => <span className="num text-[12px]">×{c.getValue()}</span> }),
   ];
 
@@ -103,12 +104,17 @@ export function PricingView({ code }: { code: string }) {
                   [t("pricing.input"), <span className="num">{perM(prices(r)?.input)}</span>],
                   [t("pricing.output"), <span className="num">{perM(prices(r)?.output)}</span>],
                   [t("pricing.cacheRead"), <span className="num">{perM(prices(r)?.cache_read)}</span>],
-                  [t("pricing.cacheWrite"), <span className="num">{perM(prices(r)?.cache_write)}</span>],
+                  [t("pricing.cacheWrite5m"), <span className="num">{perM(prices(r)?.cache_write)}</span>],
+                  [t("pricing.cacheWrite1h"), <span className="num">{perM(prices(r)?.cache_write_1h)}</span>],
                 ]}
               />
             )}
           />
-          <p className="px-4 pt-3 pb-4 text-[12px] text-muted sm:px-0 sm:pb-0">{t("pricing.formula")}</p>
+          <p className="px-4 pt-3 pb-4 text-[12px] text-muted sm:px-0 sm:pb-0">
+            {q.data?.token_multipliers
+              ? t("pricing.formulaWeighted", q.data.token_multipliers)
+              : t("pricing.formula")}
+          </p>
         </Section>
       </div>
     </>

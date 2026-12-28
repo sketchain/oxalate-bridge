@@ -7,18 +7,21 @@ import (
 
 // Detail is the token usage CLIProxyAPI reports in a usage record.
 type Detail struct {
-	InputTokens         int64
-	OutputTokens        int64
-	ReasoningTokens     int64
-	CachedTokens        int64
-	CacheReadTokens     int64
-	CacheCreationTokens int64
-	TotalTokens         int64
+	InputTokens           int64
+	OutputTokens          int64
+	ReasoningTokens       int64
+	CachedTokens          int64
+	CacheReadTokens       int64
+	CacheCreationTokens   int64
+	CacheCreation5mTokens int64
+	CacheCreation1hTokens int64
+	TotalTokens           int64
 }
 
 func (d Detail) empty() bool {
 	return d.InputTokens == 0 && d.OutputTokens == 0 && d.ReasoningTokens == 0 && d.CachedTokens == 0 &&
-		d.CacheReadTokens == 0 && d.CacheCreationTokens == 0 && d.TotalTokens == 0
+		d.CacheReadTokens == 0 && d.CacheCreationTokens == 0 &&
+		d.CacheCreation5mTokens == 0 && d.CacheCreation1hTokens == 0 && d.TotalTokens == 0
 }
 
 // Accounting qualities of a breakdown. Only complete usage is priced:
@@ -35,13 +38,39 @@ const (
 // Breakdown is usage split into non-overlapping priced buckets. Output
 // includes Reasoning.
 type Breakdown struct {
-	Quality    string
-	Uncached   int64
-	CacheRead  int64
-	CacheWrite int64
-	Output     int64
-	Reasoning  int64
-	Total      int64
+	Quality      string
+	Uncached     int64
+	CacheRead    int64
+	CacheWrite   int64
+	CacheWrite5m int64
+	CacheWrite1h int64
+	Output       int64
+	Reasoning    int64
+	Total        int64
+}
+
+// ResolveCacheWrite returns the 5m and 1h cache write token counts. When the
+// provider did not report a 5m/1h split, CacheWrite falls back to 1h when
+// oneHourFallback is true and to 5m otherwise.
+func (b Breakdown) ResolveCacheWrite(oneHourFallback bool) (cw5m, cw1h int64) {
+	cw5m, cw1h = b.CacheWrite5m, b.CacheWrite1h
+	if cw5m == 0 && cw1h == 0 {
+		if b.CacheWrite > 0 {
+			if oneHourFallback {
+				return 0, b.CacheWrite
+			}
+			return b.CacheWrite, 0
+		}
+		return 0, 0
+	}
+	if rem := b.CacheWrite - cw5m - cw1h; rem > 0 {
+		if oneHourFallback {
+			cw1h += rem
+		} else {
+			cw5m += rem
+		}
+	}
+	return cw5m, cw1h
 }
 
 // Billable reports whether the breakdown can be priced.
@@ -69,7 +98,17 @@ func Split(provider string, detail Detail) Breakdown {
 }
 
 func claudeSplit(d Detail) Breakdown {
-	input, ok := sum(d.InputTokens, d.CacheReadTokens, d.CacheCreationTokens)
+	cwSub, okSub := sum(d.CacheCreation5mTokens, d.CacheCreation1hTokens)
+	if !okSub || d.CacheCreationTokens < 0 {
+		return inconsistent(d.TotalTokens, 0)
+	}
+	cacheCreation := d.CacheCreationTokens
+	if cacheCreation == 0 && cwSub > 0 {
+		cacheCreation = cwSub
+	} else if cwSub > cacheCreation {
+		return inconsistent(d.TotalTokens, 0)
+	}
+	input, ok := sum(d.InputTokens, d.CacheReadTokens, cacheCreation)
 	if !ok || d.OutputTokens < 0 || d.ReasoningTokens < 0 {
 		return inconsistent(d.TotalTokens, 0)
 	}
@@ -90,7 +129,8 @@ func claudeSplit(d Detail) Breakdown {
 	case total != expected:
 		return inconsistent(d.TotalTokens, expected)
 	}
-	return Breakdown{Quality: QualityComplete, Uncached: d.InputTokens, CacheRead: d.CacheReadTokens, CacheWrite: d.CacheCreationTokens,
+	return Breakdown{Quality: QualityComplete, Uncached: d.InputTokens, CacheRead: d.CacheReadTokens, CacheWrite: cacheCreation,
+		CacheWrite5m: d.CacheCreation5mTokens, CacheWrite1h: d.CacheCreation1hTokens,
 		Output: output, Reasoning: d.ReasoningTokens, Total: total}
 }
 
@@ -179,6 +219,16 @@ func sum(values ...int64) (int64, bool) {
 // standard one when fast mode billing is on.
 const FastModeMultiplier = 2.5
 
+// TokenWeights are per-token-type multipliers relative to a model's base input
+// rate (USD per 1M tokens).
+type TokenWeights struct {
+	Input        float64
+	CacheRead    float64
+	CacheWrite5m float64
+	CacheWrite1h float64
+	Output       float64
+}
+
 // Cost prices a breakdown in USD; usage that is not billable costs nothing.
 func Cost(rates Rates, breakdown Breakdown) float64 {
 	if !breakdown.Billable() {
@@ -186,6 +236,27 @@ func Cost(rates Rates, breakdown Breakdown) float64 {
 	}
 	return perMillion(breakdown.Uncached, rates.Input) + perMillion(breakdown.CacheRead, rates.CacheRead) +
 		perMillion(breakdown.CacheWrite, rates.CacheWrite) + perMillion(breakdown.Output, rates.Output)
+}
+
+// CostWeighted prices a breakdown in USD using configurable per-token-type
+// multipliers applied to the model's base input rate:
+//
+//	(input×w.Input + cache_read×w.CacheRead + cache_write_5m×w.CacheWrite5m +
+//	 cache_write_1h×w.CacheWrite1h + output×w.Output) / 1,000,000 × rates.Input
+func CostWeighted(rates Rates, w TokenWeights, breakdown Breakdown, oneHourFallback bool) float64 {
+	if !breakdown.Billable() || rates.Input == 0 {
+		return 0
+	}
+	cw5m, cw1h := breakdown.ResolveCacheWrite(oneHourFallback)
+	weighted := float64(breakdown.Uncached)*w.Input +
+		float64(breakdown.CacheRead)*w.CacheRead +
+		float64(cw5m)*w.CacheWrite5m +
+		float64(cw1h)*w.CacheWrite1h +
+		float64(breakdown.Output)*w.Output
+	if weighted <= 0 {
+		return 0
+	}
+	return weighted / 1_000_000 * rates.Input
 }
 
 func perMillion(tokens int64, rate float64) float64 {

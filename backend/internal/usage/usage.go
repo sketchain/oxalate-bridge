@@ -49,6 +49,8 @@ func (u *Usage) merge(usage gjson.Result) {
 	setIf(&u.Detail.InputTokens, usage.Get("input_tokens"))
 	setIf(&u.Detail.OutputTokens, usage.Get("output_tokens"))
 	setIf(&u.Detail.CacheCreationTokens, usage.Get("cache_creation_input_tokens"))
+	setIf(&u.Detail.CacheCreation5mTokens, usage.Get("cache_creation.ephemeral_5m_input_tokens"))
+	setIf(&u.Detail.CacheCreation1hTokens, usage.Get("cache_creation.ephemeral_1h_input_tokens"))
 	setIf(&u.Detail.CacheReadTokens, usage.Get("cache_read_input_tokens"))
 	setIf(&u.Detail.ReasoningTokens, usage.Get("output_tokens_details.thinking_tokens"))
 }

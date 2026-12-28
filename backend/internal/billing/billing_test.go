@@ -75,3 +75,25 @@ func TestSSEUsage(t *testing.T) {
 		t.Fatalf("usage %+v", u)
 	}
 }
+
+func TestCostWithWeightsAndCacheCreationBreakdown(t *testing.T) {
+	tb := table(t)
+	w := pricing.TokenWeights{Input: 1, CacheRead: 0.05, CacheWrite5m: 1.25, CacheWrite1h: 2, Output: 5}
+	u := usage.FromBody([]byte(`{"model":"claude-opus-4-8","usage":{
+		"input_tokens":1000,"output_tokens":2000,"cache_read_input_tokens":10000,
+		"cache_creation_input_tokens":4000,
+		"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":1000}}}`))
+	micro, unpriced := CostWithWeights(tb, u.Model, "claude-opus-4-8", u.Breakdown(), w, false)
+	want := USDToMicro((1000*1 + 10000*0.05 + 3000*1.25 + 1000*2 + 2000*5) / 1e6 * 5)
+	if unpriced || micro != want {
+		t.Fatalf("weighted cost = %d (%v), want %d", micro, unpriced, want)
+	}
+	// Tier and model multipliers stack on top of weighted cost.
+	if got, wantBilled := Apply(micro, 1.5, 2), Apply(want, 1.5, 2); got != wantBilled {
+		t.Fatalf("billed = %d, want %d", got, wantBilled)
+	}
+	// EstimateWithWeights uses input and output weights against base input rate.
+	if got, wantEst := EstimateWithWeights(tb, "claude-opus-4-8", 3000, 4096, w), USDToMicro((1000*1+4096*5)/1e6*5); got != wantEst {
+		t.Fatalf("weighted estimate = %d, want %d", got, wantEst)
+	}
+}

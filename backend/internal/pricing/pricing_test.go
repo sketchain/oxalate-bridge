@@ -137,3 +137,37 @@ func TestCost(t *testing.T) {
 		t.Fatal("unclassified usage was priced")
 	}
 }
+
+func TestCostWeighted(t *testing.T) {
+	rates := Rates{Input: 5, Output: 25, CacheRead: 0.5, CacheWrite: 6.25}
+	defaults := TokenWeights{Input: 1, CacheRead: 0.05, CacheWrite5m: 1.25, CacheWrite1h: 2, Output: 5}
+
+	// Explicit 5m and 1h cache write split.
+	bSplit := Split("claude", Detail{
+		InputTokens:           1000,
+		CacheReadTokens:       10000,
+		CacheCreationTokens:   4000,
+		CacheCreation5mTokens: 3000,
+		CacheCreation1hTokens: 1000,
+		OutputTokens:          2000,
+	})
+	wantSplit := (1000*1 + 10000*0.05 + 3000*1.25 + 1000*2 + 2000*5) / 1e6 * 5
+	near(t, "weighted split", CostWeighted(rates, defaults, bSplit, false), wantSplit)
+
+	// Without explicit 5m/1h split, fallback follows oneHourFallback.
+	bLegacy := Split("claude", Detail{
+		InputTokens:         1000,
+		CacheReadTokens:     10000,
+		CacheCreationTokens: 4000,
+		OutputTokens:        2000,
+	})
+	want5m := (1000*1 + 10000*0.05 + 4000*1.25 + 2000*5) / 1e6 * 5
+	near(t, "weighted fallback 5m", CostWeighted(rates, defaults, bLegacy, false), want5m)
+	want1h := (1000*1 + 10000*0.05 + 4000*2 + 2000*5) / 1e6 * 5
+	near(t, "weighted fallback 1h", CostWeighted(rates, defaults, bLegacy, true), want1h)
+
+	// Custom adjustable weights.
+	custom := TokenWeights{Input: 1, CacheRead: 0.1, CacheWrite5m: 1.5, CacheWrite1h: 2.5, Output: 4}
+	wantCustom := (1000*1 + 10000*0.1 + 3000*1.5 + 1000*2.5 + 2000*4) / 1e6 * 5
+	near(t, "weighted custom", CostWeighted(rates, custom, bSplit, false), wantCustom)
+}

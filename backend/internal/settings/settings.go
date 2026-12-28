@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"sync/atomic"
 
@@ -24,6 +25,7 @@ type Values struct {
 	StickyTTLSeconds         int                `json:"sticky_ttl_seconds"`
 	StickyTTL1hSeconds       int                `json:"sticky_ttl_1h_seconds"`
 	TierMultipliers          TierMultipliers    `json:"tier_multipliers"`
+	TokenMultipliers         TokenMultipliers   `json:"token_multipliers"`
 	ModelMultipliers         map[string]float64 `json:"model_multipliers"`
 	HoldCapMicro             int64              `json:"hold_cap_micro"`
 	HoldDefaultMaxTokens     int64              `json:"hold_default_max_tokens"`
@@ -110,6 +112,30 @@ type TierMultipliers struct {
 	Force    float64 `json:"force"`
 }
 
+// TokenMultipliers are the per-token-type billing multipliers applied to a
+// model's base input price (USD per 1M tokens).
+// Default: input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5.
+type TokenMultipliers struct {
+	Input        float64 `json:"input"`
+	CacheRead    float64 `json:"cache_read"`
+	CacheWrite5m float64 `json:"cache_write_5m"`
+	CacheWrite1h float64 `json:"cache_write_1h"`
+	Output       float64 `json:"output"`
+}
+
+// DefaultTokenMultipliers returns the default token billing weights.
+func DefaultTokenMultipliers() TokenMultipliers {
+	return TokenMultipliers{
+		Input:        1,
+		CacheRead:    0.05,
+		CacheWrite5m: 1.25,
+		CacheWrite1h: 2,
+		Output:       5,
+	}
+}
+
+func validWeight(v float64) bool { return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
+
 // For returns the multiplier of a tier; unknown tiers bill at 1.
 func (t TierMultipliers) For(tier string) float64 {
 	switch tier {
@@ -133,6 +159,7 @@ func Defaults() Values {
 		StickyTTLSeconds:         300,
 		StickyTTL1hSeconds:       3600,
 		TierMultipliers:          TierMultipliers{Plan: 1, Standard: 1, Force: 1},
+		TokenMultipliers:         DefaultTokenMultipliers(),
 		ModelMultipliers:         map[string]float64{},
 		HoldCapMicro:             1_000_000,
 		HoldDefaultMaxTokens:     4096,
@@ -186,6 +213,10 @@ func (v Values) Validate() error {
 		return fmt.Errorf("sticky TTLs must be positive")
 	case v.TierMultipliers.Plan < 0 || v.TierMultipliers.Standard < 0 || v.TierMultipliers.Force < 0:
 		return fmt.Errorf("tier multipliers must be >= 0")
+	case !validWeight(v.TokenMultipliers.Input) || !validWeight(v.TokenMultipliers.CacheRead) ||
+		!validWeight(v.TokenMultipliers.CacheWrite5m) || !validWeight(v.TokenMultipliers.CacheWrite1h) ||
+		!validWeight(v.TokenMultipliers.Output):
+		return fmt.Errorf("token multipliers must be >= 0")
 	case v.HoldCapMicro < 0:
 		return fmt.Errorf("hold_cap_micro must be >= 0")
 	case v.HoldDefaultMaxTokens < 1:

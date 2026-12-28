@@ -180,6 +180,32 @@ func Estimate(t *pricing.Table, model string, bodyBytes int, maxTokens int64) in
 	return USDToMicro(usd)
 }
 
+// CostWithWeights prices a breakdown using configurable token multipliers
+// applied to the model's base input rate.
+func CostWithWeights(t *pricing.Table, upstream, alias string, b pricing.Breakdown, w pricing.TokenWeights, oneHourFallback bool) (micro int64, unpriced bool) {
+	if upstream == "" {
+		upstream = alias
+	}
+	rates, ok := t.Lookup(upstream, alias)
+	if !ok {
+		return 0, true
+	}
+	return USDToMicro(pricing.CostWeighted(rates, w, b, oneHourFallback)), false
+}
+
+// EstimateWithWeights is the pre-hold estimate in base micro-USD using
+// configurable token multipliers: bodyBytes/3 tokens at input weight plus
+// maxTokens at output weight, times the model's base input rate.
+func EstimateWithWeights(t *pricing.Table, model string, bodyBytes int, maxTokens int64, w pricing.TokenWeights) int64 {
+	rates, ok := t.Lookup(model, "")
+	if !ok {
+		return 0
+	}
+	in := float64(bodyBytes) / 3
+	usd := (in*w.Input + float64(maxTokens)*w.Output) / 1e6 * rates.Input
+	return USDToMicro(usd)
+}
+
 // EstimateInput is the input-only part of Estimate, billed when a 200
 // response carried no usage.
 func EstimateInput(t *pricing.Table, model string, bodyBytes int) (int64, bool) {
@@ -188,4 +214,14 @@ func EstimateInput(t *pricing.Table, model string, bodyBytes int) (int64, bool) 
 		return 0, true
 	}
 	return USDToMicro(float64(bodyBytes) / 3 / 1e6 * rates.Input), false
+}
+
+// EstimateInputWithWeights is the input-only part of EstimateWithWeights,
+// billed when a 200 response carried no usage.
+func EstimateInputWithWeights(t *pricing.Table, model string, bodyBytes int, w pricing.TokenWeights) (int64, bool) {
+	rates, ok := t.Lookup(model, "")
+	if !ok {
+		return 0, true
+	}
+	return USDToMicro(float64(bodyBytes) / 3 * w.Input / 1e6 * rates.Input), false
 }

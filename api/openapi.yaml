@@ -3314,9 +3314,19 @@ components:
         plan: { type: number, format: double, minimum: 0 }
         standard: { type: number, format: double, minimum: 0 }
         force: { type: number, format: double, minimum: 0 }
+    TokenMultipliers:
+      type: object
+      description: Per-token-type billing multipliers relative to a model's base input price (default input×1 + cache_read×0.05 + cache_write_5m×1.25 + cache_write_1h×2 + output×5).
+      required: [input, cache_read, cache_write_5m, cache_write_1h, output]
+      properties:
+        input: { type: number, format: double, minimum: 0 }
+        cache_read: { type: number, format: double, minimum: 0 }
+        cache_write_5m: { type: number, format: double, minimum: 0 }
+        cache_write_1h: { type: number, format: double, minimum: 0 }
+        output: { type: number, format: double, minimum: 0 }
     Settings:
       type: object
-      required: [default_user_concurrency, watermark_5h_percent, watermark_penalty, standard_min_headroom_micro, sticky_ttl_seconds, sticky_ttl_1h_seconds, tier_multipliers, model_multipliers, hold_cap_micro, hold_default_max_tokens, max_retries, quota_refresh_seconds, stale_after_seconds, exposed_models, probe_model, probe_interval_seconds, credential_poll_seconds, quota_estimator, models_poll_minutes, price_url, price_refresh_hours, upstream_idle_timeout_seconds, auto_renew_lead_hours, cooldown_5xx_seconds, cooldown_429_default_seconds, public_query_ip_per_minute, public_query_key_per_minute, status_key_per_minute, admin_token_per_minute, stream_backlog_threshold, vapid_subject, vapid_subject_effective, relay_error_locale, safeguard_default_allowance, safeguard_default_reset_cards, safeguard_hash_min_chars]
+      required: [default_user_concurrency, watermark_5h_percent, watermark_penalty, standard_min_headroom_micro, sticky_ttl_seconds, sticky_ttl_1h_seconds, tier_multipliers, token_multipliers, model_multipliers, hold_cap_micro, hold_default_max_tokens, max_retries, quota_refresh_seconds, stale_after_seconds, exposed_models, probe_model, probe_interval_seconds, credential_poll_seconds, quota_estimator, models_poll_minutes, price_url, price_refresh_hours, upstream_idle_timeout_seconds, auto_renew_lead_hours, cooldown_5xx_seconds, cooldown_429_default_seconds, public_query_ip_per_minute, public_query_key_per_minute, status_key_per_minute, admin_token_per_minute, stream_backlog_threshold, vapid_subject, vapid_subject_effective, relay_error_locale, safeguard_default_allowance, safeguard_default_reset_cards, safeguard_hash_min_chars]
       properties:
         default_user_concurrency: { type: integer }
         watermark_5h_percent: { type: number, format: double }
@@ -3325,6 +3335,7 @@ components:
         sticky_ttl_seconds: { type: integer }
         sticky_ttl_1h_seconds: { type: integer }
         tier_multipliers: { $ref: '#/components/schemas/TierMultipliers' }
+        token_multipliers: { $ref: '#/components/schemas/TokenMultipliers' }
         model_multipliers:
           type: object
           description: Normalized model name -> multiplier (default 1).
@@ -3396,6 +3407,7 @@ components:
         sticky_ttl_seconds: { type: integer }
         sticky_ttl_1h_seconds: { type: integer }
         tier_multipliers: { $ref: '#/components/schemas/TierMultipliers' }
+        token_multipliers: { $ref: '#/components/schemas/TokenMultipliers' }
         model_multipliers:
           type: object
           additionalProperties: { type: number, format: double }
@@ -4166,12 +4178,13 @@ components:
     TokenPrices:
       type: object
       description: Micro-USD per 1,000,000 tokens.
-      required: [input, output, cache_read, cache_write]
+      required: [input, output, cache_read, cache_write, cache_write_1h]
       properties:
         input: { type: integer, format: int64 }
         output: { type: integer, format: int64 }
         cache_read: { type: integer, format: int64 }
         cache_write: { type: integer, format: int64 }
+        cache_write_1h: { type: integer, format: int64 }
     ModelPricing:
       type: object
       required: [model, priced, model_multiplier]
@@ -4184,10 +4197,11 @@ components:
         force: { $ref: '#/components/schemas/TokenPrices' }
     Pricing:
       type: object
-      required: [items, tier_multipliers]
+      required: [items, tier_multipliers, token_multipliers]
       properties:
         tier_multipliers: { $ref: '#/components/schemas/TierMultipliers' }
+        token_multipliers: { $ref: '#/components/schemas/TokenMultipliers' }
         items:
           type: array
-          description: 'Union of the models of enabled accounts. Price = toll rate (model_ratio × 2 USD, × completion / cache / create_cache ratio) × tier multiplier × model multiplier.'
+          description: 'Union of the models of enabled accounts. Price = base input rate (model_ratio × 2 USD) × token multiplier × tier multiplier × model multiplier.'
           items: { $ref: '#/components/schemas/ModelPricing' }
